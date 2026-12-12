@@ -5,122 +5,118 @@ using System.Runtime.InteropServices;
 namespace LeXtudio.UI.Text.Core
 {
     /// <summary>
-    /// macOS text input adapter that binds directly to Uno's IME callbacks
-    /// in libUnoNativeMac.dylib.
+    /// macOS adapter: takes the AppKit text input (NSTextInputClient) of the window's content view, whatever
+    /// toolkit made it, so no native helper library is needed.
     /// </summary>
-    internal sealed class MacOSTextInputAdapter : IPlatformTextInputAdapter
+    /// <remarks>
+    /// <para>
+    /// On <see cref="Attach"/> the adapter replaces, through the Objective-C runtime, the NSTextInputClient methods
+    /// of the content view's class (<c>setMarkedText:selectedRange:replacementRange:</c>,
+    /// <c>insertText:replacementRange:</c>, <c>unmarkText</c>, <c>hasMarkedText</c>, <c>markedRange</c>,
+    /// <c>selectedRange</c>, <c>firstRectForCharacterRange:actualRange:</c>, <c>doCommandBySelector:</c>) and its
+    /// <c>keyDown:</c>. A view whose context has the focus (<see cref="NotifyFocusEnter"/>) turns them into
+    /// <see cref="CoreTextEditContext"/> events; every other view, and every view while its context does not have
+    /// the focus, keeps the class's own behaviour.
+    /// </para>
+    /// <para>
+    /// The view's class must implement NSTextInputClient and pass key presses to <c>interpretKeyEvents:</c> or its
+    /// input context, as the content views of GLFW, SDL and Uno Platform do. While text is being composed, key
+    /// presses go only to the input method: the host does not see the keys that edit the composition.
+    /// </para>
+    /// <para>All calls arrive on the main thread, where AppKit sends them.</para>
+    /// </remarks>
+    internal sealed unsafe partial class MacOSTextInputAdapter : IPlatformTextInputAdapter
     {
-        private static readonly object s_gate = new();
-        private static readonly Dictionary<nint, MacOSTextInputAdapter> s_adaptersByWindow = new();
-        private static MacOSTextInputAdapter? s_activeAdapter;
-        private static bool s_callbacksRegistered;
+        private const string ObjectiveCLibrary = "/usr/lib/libobjc.A.dylib";
+        private static readonly nuint NotFound = (nuint)nint.MaxValue;
 
-        // Keep delegates rooted so Marshal.GetFunctionPointerForDelegate remains valid.
-        private static readonly ImeInsertTextDelegate s_insertTextDelegate = OnImeInsertText;
-        private static readonly ImeSetMarkedTextDelegate s_setMarkedTextDelegate = OnImeSetMarkedText;
-        private static readonly ImeUnmarkTextDelegate s_unmarkTextDelegate = OnImeUnmarkText;
-        private static readonly ImeGetCaretRectDelegate s_getCaretRectDelegate = OnImeGetCaretRect;
+        private static readonly nint s_send = NativeLibrary.GetExport(NativeLibrary.Load(ObjectiveCLibrary), "objc_msgSend");
 
-        private static ImeInsertTextDelegate? s_prevInsertTextCallback;
-        private static ImeSetMarkedTextDelegate? s_prevSetMarkedTextCallback;
-        private static ImeUnmarkTextDelegate? s_prevUnmarkTextCallback;
-        private static ImeGetCaretRectDelegate? s_prevGetCaretRectCallback;
-        private static bool s_prevCallbacksLoaded;
+        private static readonly Dictionary<nint, MacOSTextInputAdapter> s_adapters = new();
+        private static readonly Dictionary<(nint Class, string Selector), nint> s_originals = new();
 
         private CoreTextEditContext? _context;
-        private nint _windowHandle;
+        private nint _window;
+        private nint _view;
+        private bool _focused;
         private bool _disposed;
-        private double _lastCaretX;
-        private double _lastCaretY;
-        private double _lastCaretW;
-        private double _lastCaretH;
+        private double _caretX;
+        private double _caretY;
+        private double _caretWidth;
+        private double _caretHeight = 16;
         private int _selectionStart;
         private int _selectionEnd;
         private bool _isComposing;
         private int _compositionStart;
         private int _compositionLength;
 
-        /// <inheritdoc />
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NSRange
+        {
+            public nuint Location;
+            public nuint Length;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NSRect
+        {
+            public double X;
+            public double Y;
+            public double Width;
+            public double Height;
+        }
+
+        /// <param name="windowHandle">The NSWindow*.</param>
         public bool Attach(nint windowHandle, nint displayHandle, CoreTextEditContext context)
         {
-            if (windowHandle == nint.Zero)
+            if (windowHandle == 0)
             {
                 Log("Attach failed: window handle is zero.");
                 return false;
             }
 
+            nint view = Send(windowHandle, Sel("contentView"));
+            // -class sees through the subclasses AppKit makes at run time for key-value observing.
+            nint cls = Send(view, Sel("class"));
+            if (cls == 0 || !ConformsToTextInputClient(cls))
+            {
+                Log("Attach failed: the window's content view does not implement NSTextInputClient.");
+                return false;
+            }
+
+            Hook(cls);
             _context = context;
-            _windowHandle = windowHandle;
-
-            try
-            {
-                EnsureCallbacksRegistered();
-
-                lock (s_gate)
-                {
-                    s_adaptersByWindow[_windowHandle] = this;
-                }
-
-                Log($"Attach succeeded: window=0x{_windowHandle:X}");
-                return true;
-            }
-            catch (DllNotFoundException)
-            {
-                Log("Attach failed: libUnoNativeMac.dylib was not found.");
-            }
-            catch (EntryPointNotFoundException ex)
-            {
-                Log($"Attach failed: missing native entry point: {ex.Message}");
-            }
-            catch (Exception ex)
-            {
-                Log($"Attach failed: {ex.Message}");
-            }
-
-            return false;
+            _window = windowHandle;
+            _view = view;
+            s_adapters[view] = this;
+            Log($"Attach succeeded: view class {Marshal.PtrToStringUTF8(GetClassName(cls))}.");
+            return true;
         }
 
-        /// <inheritdoc />
         public void NotifyCaretRectChanged(double x, double y, double width, double height, double scale)
         {
-            if (_windowHandle == nint.Zero)
-            {
-                return;
-            }
-
-            try
-            {
-                // Remember the last caret rect so NotifyLayoutChanged can re-apply it.
-                _lastCaretX = x;
-                _lastCaretY = y;
-                _lastCaretW = width;
-                _lastCaretH = height;
-            }
-            catch (Exception ex)
-            {
-                Log($"NotifyCaretRectChanged failed: {ex.Message}");
-            }
+            // Points from the top left of the content view; AppKit asks for the caret when it places a candidate window.
+            _caretX = x;
+            _caretY = y;
+            _caretWidth = width;
+            _caretHeight = height;
+            NotifyLayoutChanged();
         }
 
-        /// <summary>
-        /// Called when the editor signals layout changes (WinUI parity). Uno's
-        /// native IME requests the latest caret rect via callback, so there is
-        /// nothing to push here.
-        /// </summary>
         public void NotifyLayoutChanged()
         {
+            if (_focused && _view != 0)
+            {
+                // The input method asks for the caret again.
+                Send(Send(_view, Sel("inputContext")), Sel("invalidateCharacterCoordinates"));
+            }
         }
 
-        /// <summary>
-        /// Track the current editor selection so committed text can be reported
-        /// with WinUI-like range and new-selection payloads.
-        /// </summary>
         public void NotifySelectionChanged(CoreTextRange range)
         {
             if (range is null)
             {
-                _selectionStart = 0;
-                _selectionEnd = 0;
+                _selectionStart = _selectionEnd = 0;
                 return;
             }
 
@@ -128,57 +124,31 @@ namespace LeXtudio.UI.Text.Core
             _selectionEnd = Math.Max(range.StartCaretPosition, range.EndCaretPosition);
         }
 
-        /// <inheritdoc />
         public void NotifyFocusEnter()
         {
-            if (_windowHandle == nint.Zero)
+            if (_view != 0)
             {
-                return;
-            }
-
-            try
-            {
-                lock (s_gate)
-                {
-                    s_activeAdapter = this;
-                }
-
-                Log($"NotifyFocusEnter: window=0x{_windowHandle:X}");
-                NativeMethods.uno_set_ime_active(_windowHandle, true);
-            }
-            catch (Exception ex)
-            {
-                Log($"NotifyFocusEnter failed: {ex.Message}");
+                _focused = true;
             }
         }
 
-        /// <inheritdoc />
         public void NotifyFocusLeave()
         {
-            if (_windowHandle == nint.Zero)
+            if (!_focused)
             {
                 return;
             }
 
-            try
+            if (_isComposing)
             {
-                Log($"NotifyFocusLeave: window=0x{_windowHandle:X}");
+                // The input method drops what it was composing; the text stays as the host has it.
+                Send(Send(_view, Sel("inputContext")), Sel("discardMarkedText"));
+                EndComposition();
+            }
 
-                lock (s_gate)
-                {
-                    if (ReferenceEquals(s_activeAdapter, this))
-                    {
-                        s_activeAdapter = null;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log($"NotifyFocusLeave failed: {ex.Message}");
-            }
+            _focused = false;
         }
 
-        /// <inheritdoc />
         public void Dispose()
         {
             if (_disposed)
@@ -186,377 +156,548 @@ namespace LeXtudio.UI.Text.Core
                 return;
             }
 
+            NotifyFocusLeave();
             _disposed = true;
-
-            if (_windowHandle != nint.Zero)
+            if (_view != 0 && s_adapters.TryGetValue(_view, out var adapter) && ReferenceEquals(adapter, this))
             {
-                lock (s_gate)
-                {
-                    s_adaptersByWindow.Remove(_windowHandle);
-                    if (ReferenceEquals(s_activeAdapter, this))
-                    {
-                        s_activeAdapter = null;
-                    }
-                }
-
-                _windowHandle = nint.Zero;
+                s_adapters.Remove(_view);
             }
 
+            _view = 0;
+            _window = 0;
             _context = null;
         }
 
-        private static void EnsureCallbacksRegistered()
+        // ----- Composition, as the host sees it -----
+
+        private void SetMarkedText(string text, NSRange selected)
         {
-            lock (s_gate)
+            SyncSelectionFromContext();
+            if (text.Length == 0)
             {
-                if (s_callbacksRegistered)
+                if (_isComposing)
                 {
-                    return;
-                }
-
-                LoadPreviousImeCallbacks();
-
-                NativeMethods.uno_set_ime_callbacks(
-                    Marshal.GetFunctionPointerForDelegate(s_insertTextDelegate),
-                    Marshal.GetFunctionPointerForDelegate(s_setMarkedTextDelegate),
-                    Marshal.GetFunctionPointerForDelegate(s_unmarkTextDelegate),
-                    Marshal.GetFunctionPointerForDelegate(s_getCaretRectDelegate));
-
-                s_callbacksRegistered = true;
-                Log("Registered Uno native IME callbacks.");
-            }
-        }
-
-        private static MacOSTextInputAdapter? ResolveActiveAdapter(nint windowHandle)
-        {
-            lock (s_gate)
-            {
-                if (s_activeAdapter is not null
-                    && (windowHandle == nint.Zero || s_activeAdapter._windowHandle == windowHandle))
-                {
-                    if (s_activeAdapter._context?.IsInputActiveNow() == true)
-                    {
-                        return s_activeAdapter;
-                    }
-
-                    Log($"ResolveActiveAdapter: active adapter rejected ownership for window=0x{windowHandle:X}");
-                    return null;
-                }
-
-                Log($"ResolveActiveAdapter: no active adapter for window=0x{windowHandle:X}");
-                return null;
-            }
-        }
-
-        private static void LoadPreviousImeCallbacks()
-        {
-            if (s_prevCallbacksLoaded)
-            {
-                return;
-            }
-
-            try
-            {
-                IntPtr insertPtr = NativeMethods.uno_get_ime_insert_text_callback();
-                IntPtr setMarkedPtr = NativeMethods.uno_get_ime_set_marked_text_callback();
-                IntPtr unmarkPtr = NativeMethods.uno_get_ime_unmark_text_callback();
-                IntPtr getCaretPtr = NativeMethods.uno_get_ime_get_caret_rect_callback();
-
-                if (insertPtr != IntPtr.Zero)
-                {
-                    s_prevInsertTextCallback = Marshal.GetDelegateForFunctionPointer<ImeInsertTextDelegate>(insertPtr);
-                }
-
-                if (setMarkedPtr != IntPtr.Zero)
-                {
-                    s_prevSetMarkedTextCallback = Marshal.GetDelegateForFunctionPointer<ImeSetMarkedTextDelegate>(setMarkedPtr);
-                }
-
-                if (unmarkPtr != IntPtr.Zero)
-                {
-                    s_prevUnmarkTextCallback = Marshal.GetDelegateForFunctionPointer<ImeUnmarkTextDelegate>(unmarkPtr);
-                }
-
-                if (getCaretPtr != IntPtr.Zero)
-                {
-                    s_prevGetCaretRectCallback = Marshal.GetDelegateForFunctionPointer<ImeGetCaretRectDelegate>(getCaretPtr);
-                }
-            }
-            catch (EntryPointNotFoundException)
-            {
-                // If the runtime does not expose getters, no previous callbacks are preserved.
-            }
-            catch (Exception ex)
-            {
-                Log($"LoadPreviousImeCallbacks failed: {ex.Message}");
-            }
-            finally
-            {
-                s_prevCallbacksLoaded = true;
-            }
-        }
-
-        private static void OnImeInsertText(nint windowHandle, nint textPtr, int length)
-        {
-            Log($"OnImeInsertText: window=0x{windowHandle:X}, length={length}");
-            var adapter = ResolveActiveAdapter(windowHandle);
-            if (adapter is null)
-            {
-                if (s_prevInsertTextCallback is not null)
-                {
-                    Log($"OnImeInsertText: forwarding to Uno callback for window=0x{windowHandle:X}");
-                    s_prevInsertTextCallback(windowHandle, textPtr, length);
-                }
-                return;
-            }
-
-            string? text = length > 0 ? Marshal.PtrToStringUni(textPtr, length) : null;
-            if (string.IsNullOrEmpty(text) || adapter._context is null)
-            {
-                return;
-            }
-
-            adapter.SyncSelectionFromContext();
-
-            int rangeStart = adapter._selectionStart;
-            int rangeEnd = adapter._selectionEnd;
-            if (adapter._isComposing)
-            {
-                rangeStart = adapter._compositionStart;
-                rangeEnd = adapter._compositionStart + adapter._compositionLength;
-            }
-
-            var args = new CoreTextTextUpdatingEventArgs(text);
-            args.Range.StartCaretPosition = rangeStart;
-            args.Range.EndCaretPosition = rangeEnd;
-            args.NewSelection.StartCaretPosition = rangeStart + text.Length;
-            args.NewSelection.EndCaretPosition = rangeStart + text.Length;
-            adapter._selectionStart = args.NewSelection.StartCaretPosition;
-            adapter._selectionEnd = args.NewSelection.EndCaretPosition;
-            adapter._context.RaiseTextUpdating(args);
-
-            adapter._isComposing = false;
-            adapter._compositionLength = 0;
-            adapter._context.RaiseCompositionCompleted();
-        }
-
-        private static void OnImeSetMarkedText(
-            nint windowHandle,
-            nint textPtr,
-            int length,
-            int selectedStart,
-            int selectedLength)
-        {
-            Log($"OnImeSetMarkedText: window=0x{windowHandle:X}, length={length}, selectedStart={selectedStart}, selectedLength={selectedLength}");
-            var adapter = ResolveActiveAdapter(windowHandle);
-            if (adapter is null || adapter._context is null)
-            {
-                if (s_prevSetMarkedTextCallback is not null)
-                {
-                    Log($"OnImeSetMarkedText: forwarding to Uno callback for window=0x{windowHandle:X}");
-                    s_prevSetMarkedTextCallback(windowHandle, textPtr, length, selectedStart, selectedLength);
-                }
-                return;
-            }
-
-            adapter.SyncSelectionFromContext();
-
-            string text = length > 0 ? Marshal.PtrToStringUni(textPtr, length) ?? string.Empty : string.Empty;
-            if (string.IsNullOrEmpty(text))
-            {
-                if (adapter._isComposing)
-                {
-                    var clearArgs = new CoreTextTextUpdatingEventArgs(string.Empty);
-                    clearArgs.Range.StartCaretPosition = adapter._compositionStart;
-                    clearArgs.Range.EndCaretPosition = adapter._compositionStart + adapter._compositionLength;
-                    clearArgs.NewSelection.StartCaretPosition = adapter._compositionStart;
-                    clearArgs.NewSelection.EndCaretPosition = adapter._compositionStart;
-                    adapter._selectionStart = adapter._compositionStart;
-                    adapter._selectionEnd = adapter._compositionStart;
-                    adapter._compositionLength = 0;
-                    adapter._context.RaiseTextUpdating(clearArgs);
-                    adapter._isComposing = false;
-                    adapter._context.RaiseCompositionCompleted();
+                    Replace(string.Empty, 0, 0);
+                    EndComposition();
                 }
 
                 return;
             }
 
-            if (adapter._isComposing)
+            if (_isComposing &&
+                (_selectionStart < _compositionStart || _selectionEnd > _compositionStart + _compositionLength))
             {
-                int compositionEnd = adapter._compositionStart + adapter._compositionLength;
-                bool selectionOutsideComposition =
-                    adapter._selectionStart < adapter._compositionStart
-                    || adapter._selectionStart > compositionEnd
-                    || adapter._selectionEnd < adapter._compositionStart
-                    || adapter._selectionEnd > compositionEnd;
-
-                if (selectionOutsideComposition)
-                {
-                    adapter._isComposing = false;
-                    adapter._compositionLength = 0;
-                    adapter._context.RaiseCompositionCompleted();
-                }
+                // The host moved the selection out of the composition: what was composed stays.
+                EndComposition();
             }
 
-            if (!adapter._isComposing)
+            if (!_isComposing)
             {
-                int start = Math.Min(adapter._selectionStart, adapter._selectionEnd);
-                int end = Math.Max(adapter._selectionStart, adapter._selectionEnd);
-
-                adapter._compositionStart = start;
-                adapter._compositionLength = Math.Max(0, end - start);
-                adapter._isComposing = true;
-                adapter._context.RaiseCompositionStarted();
+                _compositionStart = _selectionStart;
+                _compositionLength = _selectionEnd - _selectionStart;
+                _isComposing = true;
+                _context!.RaiseCompositionStarted();
             }
 
-            int selectionInMarkedStart = selectedStart < 0
+            int selectedStart = selected.Location == NotFound
                 ? text.Length
-                : Math.Clamp(selectedStart, 0, text.Length);
-            int selectionInMarkedEnd = Math.Clamp(
-                selectionInMarkedStart + Math.Max(0, selectedLength),
-                selectionInMarkedStart,
-                text.Length);
+                : (int)Math.Min(selected.Location, (nuint)text.Length);
+            int selectedEnd = (int)Math.Min((nuint)selectedStart + selected.Length, (nuint)text.Length);
+            Replace(text, selectedStart, selectedEnd);
+        }
 
+        private void InsertText(string text)
+        {
+            SyncSelectionFromContext();
+            if (text.Length > 0 || _isComposing)
+            {
+                Replace(text, text.Length, text.Length);
+            }
+
+            if (_isComposing)
+            {
+                EndComposition();
+            }
+        }
+
+        private void UnmarkText()
+        {
+            if (_isComposing)
+            {
+                // The marked text is accepted as it is.
+                EndComposition();
+            }
+        }
+
+        /// <summary>Replaces the composition, or the selection, with text, and selects within it.</summary>
+        private void Replace(string text, int selectedStart, int selectedEnd)
+        {
+            int start = _isComposing ? _compositionStart : _selectionStart;
+            int end = _isComposing ? _compositionStart + _compositionLength : _selectionEnd;
             var args = new CoreTextTextUpdatingEventArgs(text);
-            args.Range.StartCaretPosition = adapter._compositionStart;
-            args.Range.EndCaretPosition = adapter._compositionStart + adapter._compositionLength;
-            args.NewSelection.StartCaretPosition = adapter._compositionStart + selectionInMarkedStart;
-            args.NewSelection.EndCaretPosition = adapter._compositionStart + selectionInMarkedEnd;
-            adapter._compositionLength = text.Length;
-            adapter._selectionStart = args.NewSelection.StartCaretPosition;
-            adapter._selectionEnd = args.NewSelection.EndCaretPosition;
-            adapter._context.RaiseTextUpdating(args);
+            args.Range.StartCaretPosition = start;
+            args.Range.EndCaretPosition = end;
+            args.NewSelection.StartCaretPosition = start + selectedStart;
+            args.NewSelection.EndCaretPosition = start + selectedEnd;
+            if (_isComposing)
+            {
+                _compositionLength = text.Length;
+            }
+
+            _selectionStart = args.NewSelection.StartCaretPosition;
+            _selectionEnd = args.NewSelection.EndCaretPosition;
+            _context!.RaiseTextUpdating(args);
+        }
+
+        private void EndComposition()
+        {
+            _isComposing = false;
+            _compositionLength = 0;
+            _context?.RaiseCompositionCompleted();
         }
 
         private void SyncSelectionFromContext()
         {
             if (_context is null)
             {
-                Log("SyncSelectionFromContext: _context is null");
                 return;
             }
 
             try
             {
-                var request = new CoreTextSelectionRequest();
+                var request = new CoreTextSelectionRequest
+                {
+                    StartCaretPosition = _selectionStart,
+                    EndCaretPosition = _selectionEnd,
+                };
                 _context.RaiseSelectionRequested(new CoreTextSelectionRequestedEventArgs(request));
-                int start = Math.Min(request.StartCaretPosition, request.EndCaretPosition);
-                int end = Math.Max(request.StartCaretPosition, request.EndCaretPosition);
-                Log($"SyncSelectionFromContext: got selection=[{start},{end}) from editor");
-                _selectionStart = start;
-                _selectionEnd = end;
+                _selectionStart = Math.Min(request.StartCaretPosition, request.EndCaretPosition);
+                _selectionEnd = Math.Max(request.StartCaretPosition, request.EndCaretPosition);
             }
             catch (Exception ex)
             {
-                Log($"SyncSelectionFromContext threw: {ex.Message}");
+                Log($"SelectionRequested failed: {ex.Message}");
             }
         }
 
-        private static void OnImeUnmarkText(nint windowHandle)
+        /// <summary>
+        /// Where the characters an input method asks about are on the screen, in AppKit's coordinates (origin at the
+        /// bottom left of the primary screen): from the host, when it answers <see cref="CoreTextEditContext.LayoutRequested"/>,
+        /// otherwise the caret.
+        /// </summary>
+        private NSRect BoundsOnScreen(NSRange range)
         {
-            Log($"OnImeUnmarkText: window=0x{windowHandle:X}");
-            var adapter = ResolveActiveAdapter(windowHandle);
-            if (adapter is null || adapter._context is null)
+            if (_context is { } context)
             {
-                if (s_prevUnmarkTextCallback is not null)
+                var request = new CoreTextLayoutRequest();
+                int start = range.Location == NotFound ? _selectionStart : (int)Math.Min(range.Location, (nuint)int.MaxValue);
+                request.Range.StartCaretPosition = start;
+                request.Range.EndCaretPosition = start + (int)Math.Min(range.Length, (nuint)(int.MaxValue - start));
+                context.RaiseLayoutRequested(new CoreTextLayoutRequestedEventArgs(request));
+                CoreTextRect text = request.LayoutBounds.TextBounds;
+                if (text.Width > 0 || text.Height > 0)
                 {
-                    Log($"OnImeUnmarkText: forwarding to Uno callback for window=0x{windowHandle:X}");
-                    s_prevUnmarkTextCallback(windowHandle);
+                    nint screens = Send(GetClass("NSScreen"), Sel("screens"));
+                    nint primary = screens == 0 ? 0 : ((delegate* unmanaged<nint, nint, nuint, nint>)s_send)(screens, Sel("objectAtIndex:"), 0);
+                    double primaryHeight = primary == 0 ? 0 : SendRect(primary, Sel("frame")).Height;
+                    return new NSRect
+                    {
+                        X = text.X,
+                        Y = primaryHeight - text.Y - text.Height,
+                        Width = Math.Max(1, text.Width),
+                        Height = Math.Max(1, text.Height),
+                    };
                 }
-                return;
             }
 
-            if (!adapter._isComposing)
-            {
-                return;
-            }
-
-            adapter._isComposing = false;
-            adapter._compositionLength = 0;
-            adapter._context.RaiseCompositionCompleted();
+            return CaretOnScreen();
         }
 
-        private static void OnImeGetCaretRect(nint windowHandle, out double x, out double y, out double width, out double height)
+        /// <summary>The caret on the screen, in AppKit's coordinates (origin at the bottom left of the primary screen).</summary>
+        private NSRect CaretOnScreen()
         {
-            var adapter = ResolveActiveAdapter(windowHandle);
-            if (adapter is null)
+            NSRect bounds = SendRect(_view, Sel("bounds"));
+            bool flipped = ((delegate* unmanaged<nint, nint, byte>)s_send)(_view, Sel("isFlipped")) != 0;
+            var inView = new NSRect
             {
-                if (s_prevGetCaretRectCallback is not null)
-                {
-                    Log($"OnImeGetCaretRect: forwarding to Uno callback for window=0x{windowHandle:X}");
-                    s_prevGetCaretRectCallback(windowHandle, out x, out y, out width, out height);
-                    return;
-                }
+                X = _caretX,
+                Y = flipped ? _caretY : bounds.Height - _caretY - _caretHeight,
+                Width = Math.Max(1, _caretWidth),
+                Height = Math.Max(1, _caretHeight),
+            };
+            NSRect inWindow = SendRect(_view, Sel("convertRect:toView:"), inView, 0);
+            return SendRect(_window, Sel("convertRectToScreen:"), inWindow);
+        }
 
-                x = y = width = height = 0;
-                Log($"OnImeGetCaretRect: no adapter for window=0x{windowHandle:X}");
+        // ----- Objective-C method replacements -----
+
+        private static MacOSTextInputAdapter? Active(nint view) =>
+            s_adapters.TryGetValue(view, out var adapter) && adapter._focused &&
+            adapter._context is { } context && context.IsInputActiveNow()
+                ? adapter
+                : null;
+
+        private static void Hook(nint cls)
+        {
+            if (s_originals.ContainsKey((cls, "keyDown:")))
+            {
                 return;
             }
 
-            x = adapter._lastCaretX;
-            y = adapter._lastCaretY;
-            width = adapter._lastCaretW;
-            height = adapter._lastCaretH;
-            Log($"OnImeGetCaretRect: window=0x{windowHandle:X}, rect=({x:F1},{y:F1},{width:F1},{height:F1})");
+            Replace(cls, "keyDown:", (nint)(delegate* unmanaged<nint, nint, nint, void>)&KeyDown);
+            Replace(cls, "setMarkedText:selectedRange:replacementRange:",
+                (nint)(delegate* unmanaged<nint, nint, nint, NSRange, NSRange, void>)&SetMarkedText);
+            Replace(cls, "insertText:replacementRange:",
+                (nint)(delegate* unmanaged<nint, nint, nint, NSRange, void>)&InsertText);
+            Replace(cls, "unmarkText", (nint)(delegate* unmanaged<nint, nint, void>)&UnmarkText);
+            Replace(cls, "hasMarkedText", (nint)(delegate* unmanaged<nint, nint, byte>)&HasMarkedText);
+            Replace(cls, "markedRange", (nint)(delegate* unmanaged<nint, nint, NSRange>)&MarkedRange);
+            Replace(cls, "selectedRange", (nint)(delegate* unmanaged<nint, nint, NSRange>)&SelectedRange);
+            Replace(cls, "firstRectForCharacterRange:actualRange:",
+                (nint)(delegate* unmanaged<nint, nint, NSRange, NSRange*, NSRect>)&FirstRect);
+            Replace(cls, "doCommandBySelector:", (nint)(delegate* unmanaged<nint, nint, nint, void>)&DoCommand);
         }
 
-        private static void Log(string message)
+        private static void Replace(nint cls, string selector, nint implementation)
+        {
+            nint sel = Sel(selector);
+            nint method = GetInstanceMethod(cls, sel);
+            if (method == 0)
+            {
+                return;
+            }
+
+            // An inherited implementation stays on the parent class; this class gets its own.
+            nint original = GetImplementation(method);
+            ReplaceMethod(cls, sel, implementation, GetTypeEncoding(method));
+            s_originals[(cls, selector)] = original;
+        }
+
+        // The view's class at run time may be a subclass of the hooked one, such as one AppKit makes for key-value
+        // observing after the hook went in: the hooked class is found up its chain.
+        private static nint Original(nint self, string selector)
+        {
+            for (nint cls = GetObjectClass(self); cls != 0; cls = GetSuperclass(cls))
+            {
+                if (s_originals.TryGetValue((cls, selector), out nint original))
+                {
+                    return original;
+                }
+            }
+
+            return 0;
+        }
+
+        [UnmanagedCallersOnly]
+        private static void KeyDown(nint self, nint command, nint keyEvent)
         {
             try
             {
-                ImeLogging.AppendLine($"{DateTime.Now:HH:mm:ss.fff} [MacOSAdapter pid={Environment.ProcessId}] {message}");
+                if (Active(self) is { _isComposing: true })
+                {
+                    // The input method takes the keys that edit the composition; the host must not act on them too.
+                    nint inputContext = Send(self, Sel("inputContext"));
+                    if (inputContext != 0 &&
+                        ((delegate* unmanaged<nint, nint, nint, byte>)s_send)(inputContext, Sel("handleEvent:"), keyEvent) != 0)
+                    {
+                        return;
+                    }
+                }
             }
-            catch
+            catch (Exception ex)
             {
+                Log($"keyDown: {ex.Message}");
+            }
+
+            nint original = Original(self, "keyDown:");
+            if (original != 0)
+            {
+                ((delegate* unmanaged<nint, nint, nint, void>)original)(self, command, keyEvent);
             }
         }
 
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void ImeInsertTextDelegate(nint windowHandle, nint textPtr, int length);
-
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void ImeSetMarkedTextDelegate(
-            nint windowHandle,
-            nint textPtr,
-            int length,
-            int selectedStart,
-            int selectedLength);
-
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void ImeUnmarkTextDelegate(nint windowHandle);
-
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void ImeGetCaretRectDelegate(
-            nint windowHandle,
-            out double x,
-            out double y,
-            out double width,
-            out double height);
-
-        private static class NativeMethods
+        [UnmanagedCallersOnly]
+        private static void SetMarkedText(nint self, nint command, nint text, NSRange selected, NSRange replacement)
         {
-            [DllImport("libUnoNativeMac.dylib", CallingConvention = CallingConvention.Cdecl)]
-            internal static extern void uno_set_ime_callbacks(
-                nint insertTextCallback,
-                nint setMarkedTextCallback,
-                nint unmarkTextCallback,
-                nint getCaretRectCallback);
+            if (Active(self) is { } adapter)
+            {
+                Guard(() => adapter.SetMarkedText(ToManaged(text), selected));
+                return;
+            }
 
-            [DllImport("libUnoNativeMac.dylib", CallingConvention = CallingConvention.Cdecl)]
-            internal static extern void uno_set_ime_active(nint windowHandle, [MarshalAs(UnmanagedType.I1)] bool active);
-
-            [DllImport("libUnoNativeMac.dylib", CallingConvention = CallingConvention.Cdecl)]
-            internal static extern IntPtr uno_get_ime_insert_text_callback();
-
-            [DllImport("libUnoNativeMac.dylib", CallingConvention = CallingConvention.Cdecl)]
-            internal static extern IntPtr uno_get_ime_set_marked_text_callback();
-
-            [DllImport("libUnoNativeMac.dylib", CallingConvention = CallingConvention.Cdecl)]
-            internal static extern IntPtr uno_get_ime_unmark_text_callback();
-
-            [DllImport("libUnoNativeMac.dylib", CallingConvention = CallingConvention.Cdecl)]
-            internal static extern IntPtr uno_get_ime_get_caret_rect_callback();
+            nint original = Original(self, "setMarkedText:selectedRange:replacementRange:");
+            if (original != 0)
+            {
+                ((delegate* unmanaged<nint, nint, nint, NSRange, NSRange, void>)original)(
+                    self, command, text, selected, replacement);
+            }
         }
+
+        [UnmanagedCallersOnly]
+        private static void InsertText(nint self, nint command, nint text, NSRange replacement)
+        {
+            if (Active(self) is { } adapter)
+            {
+                Guard(() => adapter.InsertText(ToManaged(text)));
+                return;
+            }
+
+            nint original = Original(self, "insertText:replacementRange:");
+            if (original != 0)
+            {
+                ((delegate* unmanaged<nint, nint, nint, NSRange, void>)original)(self, command, text, replacement);
+            }
+        }
+
+        [UnmanagedCallersOnly]
+        private static void UnmarkText(nint self, nint command)
+        {
+            if (Active(self) is { } adapter)
+            {
+                Guard(adapter.UnmarkText);
+                return;
+            }
+
+            nint original = Original(self, "unmarkText");
+            if (original != 0)
+            {
+                ((delegate* unmanaged<nint, nint, void>)original)(self, command);
+            }
+        }
+
+        [UnmanagedCallersOnly]
+        private static byte HasMarkedText(nint self, nint command)
+        {
+            if (Active(self) is { } adapter)
+            {
+                return adapter._isComposing ? (byte)1 : (byte)0;
+            }
+
+            nint original = Original(self, "hasMarkedText");
+            return original != 0 ? ((delegate* unmanaged<nint, nint, byte>)original)(self, command) : (byte)0;
+        }
+
+        [UnmanagedCallersOnly]
+        private static NSRange MarkedRange(nint self, nint command)
+        {
+            if (Active(self) is { } adapter)
+            {
+                return adapter._isComposing
+                    ? new NSRange { Location = (nuint)adapter._compositionStart, Length = (nuint)adapter._compositionLength }
+                    : new NSRange { Location = NotFound, Length = 0 };
+            }
+
+            nint original = Original(self, "markedRange");
+            return original != 0
+                ? ((delegate* unmanaged<nint, nint, NSRange>)original)(self, command)
+                : new NSRange { Location = NotFound, Length = 0 };
+        }
+
+        [UnmanagedCallersOnly]
+        private static NSRange SelectedRange(nint self, nint command)
+        {
+            if (Active(self) is { } adapter)
+            {
+                return new NSRange
+                {
+                    Location = (nuint)adapter._selectionStart,
+                    Length = (nuint)(adapter._selectionEnd - adapter._selectionStart),
+                };
+            }
+
+            nint original = Original(self, "selectedRange");
+            return original != 0
+                ? ((delegate* unmanaged<nint, nint, NSRange>)original)(self, command)
+                : new NSRange { Location = NotFound, Length = 0 };
+        }
+
+        [UnmanagedCallersOnly]
+        private static NSRect FirstRect(nint self, nint command, NSRange range, NSRange* actual)
+        {
+            if (Active(self) is { } adapter)
+            {
+                try
+                {
+                    if (actual != null)
+                    {
+                        *actual = range;
+                    }
+
+                    return adapter.BoundsOnScreen(range);
+                }
+                catch (Exception ex)
+                {
+                    Log($"firstRectForCharacterRange: {ex.Message}");
+                    return default;
+                }
+            }
+
+            nint original = Original(self, "firstRectForCharacterRange:actualRange:");
+            return original != 0
+                ? ((delegate* unmanaged<nint, nint, NSRange, NSRange*, NSRect>)original)(self, command, range, actual)
+                : default;
+        }
+
+        [UnmanagedCallersOnly]
+        private static void DoCommand(nint self, nint command, nint selector)
+        {
+            if (Active(self) is { _context: { } context })
+            {
+                bool handled = false;
+                Guard(() =>
+                {
+                    var args = new CoreTextCommandReceivedEventArgs(
+                        Marshal.PtrToStringUTF8(GetSelectorName(selector)) ?? string.Empty);
+                    context.RaiseCommandReceived(args);
+                    handled = args.Handled;
+                });
+                if (handled)
+                {
+                    return;
+                }
+            }
+
+            nint original = Original(self, "doCommandBySelector:");
+            if (original != 0)
+            {
+                ((delegate* unmanaged<nint, nint, nint, void>)original)(self, command, selector);
+            }
+        }
+
+        private static void Guard(Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                // An exception must not unwind into AppKit.
+                Log($"text input: {ex}");
+            }
+        }
+
+        // ----- Objective-C helpers -----
+
+        private static bool ConformsToTextInputClient(nint cls)
+        {
+            nint protocol = GetProtocol("NSTextInputClient");
+            return (protocol != 0 && ConformsToProtocol(cls, protocol)) ||
+                   GetInstanceMethod(cls, Sel("setMarkedText:selectedRange:replacementRange:")) != 0;
+        }
+
+        /// <summary>The text of an NSString or an NSAttributedString.</summary>
+        private static string ToManaged(nint value)
+        {
+            if (value == 0)
+            {
+                return string.Empty;
+            }
+
+            if (((delegate* unmanaged<nint, nint, nint, byte>)s_send)(
+                    value, Sel("isKindOfClass:"), GetClass("NSAttributedString")) != 0)
+            {
+                value = Send(value, Sel("string"));
+            }
+
+            nint utf8 = Send(value, Sel("UTF8String"));
+            return utf8 == 0 ? string.Empty : Marshal.PtrToStringUTF8(utf8) ?? string.Empty;
+        }
+
+        // On x86-64 a struct this large comes back through memory the caller passes, from objc_msgSend_stret.
+        private static readonly nint s_sendStructReturn =
+            RuntimeInformation.ProcessArchitecture == Architecture.X64
+                ? NativeLibrary.GetExport(NativeLibrary.Load(ObjectiveCLibrary), "objc_msgSend_stret")
+                : 0;
+
+        private static NSRect SendRect(nint receiver, nint selector)
+        {
+            NSRect result;
+            if (s_sendStructReturn != 0)
+            {
+                ((delegate* unmanaged<NSRect*, nint, nint, void>)s_sendStructReturn)(&result, receiver, selector);
+            }
+            else
+            {
+                result = ((delegate* unmanaged<nint, nint, NSRect>)s_send)(receiver, selector);
+            }
+
+            return result;
+        }
+
+        private static NSRect SendRect(nint receiver, nint selector, NSRect rect)
+        {
+            NSRect result;
+            if (s_sendStructReturn != 0)
+            {
+                ((delegate* unmanaged<NSRect*, nint, nint, NSRect, void>)s_sendStructReturn)(&result, receiver, selector, rect);
+            }
+            else
+            {
+                result = ((delegate* unmanaged<nint, nint, NSRect, NSRect>)s_send)(receiver, selector, rect);
+            }
+
+            return result;
+        }
+
+        private static NSRect SendRect(nint receiver, nint selector, NSRect rect, nint argument)
+        {
+            NSRect result;
+            if (s_sendStructReturn != 0)
+            {
+                ((delegate* unmanaged<NSRect*, nint, nint, NSRect, nint, void>)s_sendStructReturn)(
+                    &result, receiver, selector, rect, argument);
+            }
+            else
+            {
+                result = ((delegate* unmanaged<nint, nint, NSRect, nint, NSRect>)s_send)(receiver, selector, rect, argument);
+            }
+
+            return result;
+        }
+
+        private static nint Send(nint receiver, nint selector) =>
+            receiver == 0 ? 0 : ((delegate* unmanaged<nint, nint, nint>)s_send)(receiver, selector);
+
+        private static nint Sel(string name) => RegisterName(name);
+
+        private static void Log(string message) => ImeLogging.Log("MacOSAdapter", message);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "sel_registerName", StringMarshalling = StringMarshalling.Utf8)]
+        private static partial nint RegisterName(string name);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "sel_getName")]
+        private static partial nint GetSelectorName(nint selector);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "objc_getClass", StringMarshalling = StringMarshalling.Utf8)]
+        private static partial nint GetClass(string name);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "objc_getProtocol", StringMarshalling = StringMarshalling.Utf8)]
+        private static partial nint GetProtocol(string name);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "class_conformsToProtocol")]
+        [return: MarshalAs(UnmanagedType.U1)]
+        private static partial bool ConformsToProtocol(nint cls, nint protocol);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "object_getClass")]
+        private static partial nint GetObjectClass(nint instance);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "class_getSuperclass")]
+        private static partial nint GetSuperclass(nint cls);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "class_getName")]
+        private static partial nint GetClassName(nint cls);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "class_getInstanceMethod")]
+        private static partial nint GetInstanceMethod(nint cls, nint selector);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "method_getImplementation")]
+        private static partial nint GetImplementation(nint method);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "method_getTypeEncoding")]
+        private static partial nint GetTypeEncoding(nint method);
+
+        [LibraryImport(ObjectiveCLibrary, EntryPoint = "class_replaceMethod")]
+        private static partial nint ReplaceMethod(nint cls, nint selector, nint implementation, nint types);
     }
 }

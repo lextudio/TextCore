@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file. This project follows the "Keep a Changelog" format.
 
+## [Unreleased]
+
+- Added Wayland support (text-input-unstable-v3) through `CoreTextEditContext.AttachToWaylandSurface`.
+- macOS no longer needs a native library: the adapter uses the Objective-C runtime on the window's own content view,
+  so it works with any toolkit (GLFW, SDL, Uno Platform), not only inside an Uno Platform host.
+- Diagnostics use `TEXTCORE_DEBUG_IME` and `textcore_ime.log` (`UNOEDIT_DEBUG_IME` is still read).
+
 ## [v1.1.0] - 2026-08-06
 
 - Upgrade to Uno Platform 6.6.

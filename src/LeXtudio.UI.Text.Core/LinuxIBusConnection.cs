@@ -5,8 +5,6 @@ namespace LeXtudio.UI.Text.Core;
 
 internal sealed class LinuxIBusConnection : IDisposable
 {
-    private static readonly bool s_debug =
-        string.Equals(Environment.GetEnvironmentVariable("UNOEDIT_DEBUG_IME"), "1", StringComparison.Ordinal);
 
     private LinuxDBusConnection? _conn;
     private string? _inputContextPath;
@@ -331,19 +329,7 @@ internal sealed class LinuxIBusConnection : IDisposable
 
     private static void Log(string message)
     {
-        if (!s_debug)
-        {
-            return;
-        }
-
-        try
-        {
-            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "unoedit_ime.log");
-            System.IO.File.AppendAllText(path, $"{DateTime.Now:HH:mm:ss.fff} [IBus] {message}{Environment.NewLine}");
-        }
-        catch
-        {
-        }
+        ImeLogging.Log("IBus", message);
     }
 
     public void Dispose()

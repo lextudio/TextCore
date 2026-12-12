@@ -1,6 +1,6 @@
 # Contributing — Building from source
 
-This project is distributed as a NuGet package for normal consumption. Building from source is an advanced workflow intended for contributors or integrators who need to modify the library or produce packages with native assets.
+This project is distributed as a NuGet package for normal consumption. Building from source is an advanced workflow intended for contributors or integrators who need to modify the library or produce packages. The library is fully managed: it ships no native assets on any platform.
 
 ## As a source dependency (advanced)
 
@@ -17,26 +17,18 @@ git submodule add https://github.com/lextudio/TextCore.Uno.git external/coretext
 git submodule update --init --recursive
 ```
 
-## Building the macOS native helper
+## How each platform is reached
 
-When targeting macOS the project includes a tiny native helper (`libTextCoreNativeMacInput.dylib`) that bridges AppKit text input callbacks into managed code. To build it when developing locally:
+- Windows: IMM32 through P/Invoke, on the host's `HWND` (its window procedure is subclassed).
+- macOS: the Objective-C runtime (`libobjc`) only. The adapter takes over the NSTextInputClient methods of the
+  window's content view class, so it works with any toolkit whose view implements NSTextInputClient (GLFW, SDL,
+  Uno Platform). No helper library is built or loaded.
+- Linux/X11: `libX11` plus IBus over a managed D-Bus connection.
+- Linux/Wayland: `libwayland-client` and the text-input-unstable-v3 protocol, on a private event queue of the
+  host's `wl_display`.
 
-```bash
-dotnet build src/LeXtudio.UI.Text.Core/LeXtudio.UI.Text.Core.csproj -c Debug -f net10.0 /t:Build,BuildTextCoreMacInputBridge
-```
-
-The build produces `libTextCoreNativeMacInput.dylib` under:
-
-```
-src/LeXtudio.UI.Text.Core/bin/<Configuration>/net10.0/libTextCoreNativeMacInput.dylib
-```
-
-Consumer projects that build from source should ensure this dylib is copied into their app output directory. See the `LeXtudio.UI.Text.Core.csproj` targets for an example `CopyTextCoreMacInputBridge` target.
-
-## Packaging & CI (developer notes)
-
-- When producing NuGet packages, ensure `libTextCoreNativeMacInput.dylib` exists in the Text.Core output before packing - the `Pack` target validates its presence for macOS packaging.
-- In CI, build the Text.Core project and run the `BuildTextCoreMacInputBridge` target before building consumers that depend on the dylib.
+Diagnostics: set `TEXTCORE_DEBUG_IME=1` (or call `ImeLogging.Enable()`) to log to `textcore_ime.log` in the
+temporary directory.
 
 ## Reporting issues and contributions
 

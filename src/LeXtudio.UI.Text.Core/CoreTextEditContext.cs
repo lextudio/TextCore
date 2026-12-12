@@ -16,7 +16,7 @@ namespace LeXtudio.UI.Text.Core
     /// </summary>
     public sealed class CoreTextEditContext : IDisposable
     {
-        private readonly IPlatformTextInputAdapter _adapter;
+        private IPlatformTextInputAdapter _adapter;
 
         /// <summary>
         /// Input scope hint for the platform IME. Mirrors WinUI's CoreTextInputScope.
@@ -90,6 +90,28 @@ namespace LeXtudio.UI.Text.Core
         /// <returns><c>true</c> if the adapter attached successfully.</returns>
         public bool AttachToWindowHandle(nint windowHandle, nint displayHandle = 0)
             => _adapter.Attach(windowHandle, displayHandle, this);
+
+        /// <summary>
+        /// Attach this context to a native Wayland surface (Linux), so the compositor passes on the session's input
+        /// method through the text-input-unstable-v3 protocol. Use it instead of <see cref="AttachToWindowHandle"/>
+        /// for a window that is a Wayland surface rather than an X11 window.
+        /// </summary>
+        /// <param name="waylandDisplay">The host's <c>wl_display*</c>. The host keeps dispatching its own events.</param>
+        /// <param name="waylandSurface">The window's <c>wl_surface*</c>.</param>
+        /// <returns><c>true</c> if the compositor supports text-input-unstable-v3 and the adapter attached.</returns>
+        public bool AttachToWaylandSurface(nint waylandDisplay, nint waylandSurface)
+        {
+            var adapter = new WaylandTextInputAdapter();
+            if (!adapter.Attach(waylandSurface, waylandDisplay, this))
+            {
+                adapter.Dispose();
+                return false;
+            }
+
+            _adapter.Dispose();
+            _adapter = adapter;
+            return true;
+        }
 
         /// <summary>
         /// Notify the platform that the caret rectangle has changed so the IME

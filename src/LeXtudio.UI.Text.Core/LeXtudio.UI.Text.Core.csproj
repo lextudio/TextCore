@@ -9,7 +9,7 @@
     <Authors>LeXtudio</Authors>
     <Company>LeXtudio</Company>
     <Version>$(GitVersion_SemVer)</Version>
-    <Description>Cross-platform text/IME primitives (CoreTextEditContext + Win32/macOS/Linux IME adapters). Consumers resolve their own native window handle and drive the adapter through CoreTextEditContext; this library has no dependency on Uno, WPF, WinUI, or any other UI framework.</Description>
+    <Description>Cross-platform text/IME primitives (CoreTextEditContext + Win32, macOS, Linux X11/IBus and Wayland IME adapters), fully managed. Consumers resolve their own native window handle and drive the adapter through CoreTextEditContext; this library has no dependency on Uno, WPF, WinUI, or any other UI framework.</Description>
     <PackageId>LeXtudio.UI.Text.Core</PackageId>
     <IsPackable>true</IsPackable>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
@@ -26,7 +26,6 @@
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE" Pack="true" PackagePath="/" />
     <None Include="../../images/company_logo_512.png" Pack="true" PackagePath="/" />
-    <None Include="buildTransitive/LeXtudio.UI.Text.Core.targets" Pack="true" PackagePath="buildTransitive/LeXtudio.UI.Text.Core.targets" />
   </ItemGroup>
 
   <ItemGroup>
