@@ -218,6 +218,7 @@ namespace LeXtudio.UI.Text.Core
             }
 
             _enabled = enable;
+            ImeLogging.Log("Wayland", enable ? "enable." : "disable.");
             if (enable)
             {
                 // Every enable resets the state on the compositor's side, so it is sent again in full.
@@ -340,9 +341,11 @@ namespace LeXtudio.UI.Text.Core
             {
                 if (surface != _surface)
                 {
+                    ImeLogging.Log("Wayland", "enter: another surface of this client.");
                     return;
                 }
 
+                ImeLogging.Log("Wayland", "enter.");
                 _entered = true;
                 _enabled = false;
                 UpdateEnabled();
