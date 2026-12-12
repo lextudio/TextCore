@@ -267,12 +267,17 @@ namespace LeXtudio.UI.Text.Core
                         HandleUpdatePreeditText(msg);
                         break;
                     case "HidePreeditText":
+                        // The composition is finished without a commit; IBus also sends this after a commit, when
+                        // there is nothing left to finish.
+                        bool wasComposing = _isComposing || _compositionAwaitingCommit;
                         _isComposing = false;
                         _compositionLength = 0;
-                        // HidePreeditText indicates composition is finished without commit.
-                        // Finalize immediately.
                         _compositionAwaitingCommit = false;
-                        _context?.RaiseCompositionCompleted();
+                        if (wasComposing)
+                        {
+                            _context?.RaiseCompositionCompleted();
+                        }
+
                         break;
                 }
             }

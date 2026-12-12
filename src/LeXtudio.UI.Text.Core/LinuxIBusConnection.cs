@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.IO;
 
@@ -19,12 +20,14 @@ internal sealed class LinuxIBusConnection : IDisposable
         ibus._conn = TryConnectIbusSocket() ?? TryConnectViaSessionBus();
         if (ibus._conn == null)
         {
+            Log("TryConnect: no connection to the IBus bus.");
             ibus.Dispose();
             return null;
         }
 
         if (!ibus.CreateInputContext())
         {
+            Log("TryConnect: IBus refused to create an input context.");
             ibus.Dispose();
             return null;
         }
@@ -139,7 +142,9 @@ internal sealed class LinuxIBusConnection : IDisposable
             return null;
         }
 
-        return LinuxDBusConnection.TryConnect(ibusAddress);
+        LinuxDBusConnection? connection = LinuxDBusConnection.TryConnect(ibusAddress);
+        Log($"IBus address {ibusAddress}: {(connection == null ? "connection failed" : "connected")}.");
+        return connection;
     }
 
     private static LinuxDBusConnection? TryConnectViaSessionBus()
@@ -269,21 +274,6 @@ internal sealed class LinuxIBusConnection : IDisposable
                 return null;
             }
 
-            string machineId = string.Empty;
-            if (File.Exists("/etc/machine-id"))
-            {
-                machineId = File.ReadAllText("/etc/machine-id").Trim();
-            }
-            else if (File.Exists("/var/lib/dbus/machine-id"))
-            {
-                machineId = File.ReadAllText("/var/lib/dbus/machine-id").Trim();
-            }
-
-            if (string.IsNullOrEmpty(machineId))
-            {
-                return null;
-            }
-
             string? display = Environment.GetEnvironmentVariable("DISPLAY");
             if (string.IsNullOrEmpty(display))
             {
@@ -299,16 +289,28 @@ internal sealed class LinuxIBusConnection : IDisposable
                 displayNum = dotIdx >= 0 ? rest[..dotIdx] : rest;
             }
 
-            string filePath = Path.Combine(ibusDir, $"{machineId}-unix-{displayNum}");
-            if (!File.Exists(filePath))
+            // IBus names the file after the D-Bus machine id, which it reads from /var/lib/dbus/machine-id before
+            // /etc/machine-id; the two differ on some systems, so both are tried in that order.
+            string? filePath = null;
+            foreach (string idFile in new[] { "/var/lib/dbus/machine-id", "/etc/machine-id" })
             {
-                string[] files = Directory.GetFiles(ibusDir, $"{machineId}*");
-                if (files.Length == 0)
+                string machineId = File.Exists(idFile) ? File.ReadAllText(idFile).Trim() : string.Empty;
+                string candidate = Path.Combine(ibusDir, $"{machineId}-unix-{displayNum}");
+                if (machineId.Length > 0 && File.Exists(candidate))
                 {
-                    return null;
+                    filePath = candidate;
+                    break;
                 }
+            }
 
-                filePath = files[0];
+            // Otherwise the newest address file for this display.
+            filePath ??= new DirectoryInfo(ibusDir).GetFiles($"*-unix-{displayNum}")
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .FirstOrDefault()?.FullName;
+            if (filePath == null)
+            {
+                Log($"ReadIbusAddress: no address file for display {displayNum} in {ibusDir}.");
+                return null;
             }
 
             foreach (string line in File.ReadAllLines(filePath))
