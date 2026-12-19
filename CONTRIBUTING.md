@@ -26,6 +26,10 @@ git submodule update --init --recursive
 - Linux/X11: `libX11` plus IBus over a managed D-Bus connection.
 - Linux/Wayland: `libwayland-client` and the text-input-unstable-v3 protocol, on a private event queue of the
   host's `wl_display`.
+- Browser (WebAssembly): `[JSImport]` into a script that is a string in `BrowserTextInputAdapter.cs`, imported as a
+  `data:` module, so the package carries no static web asset. The assembly stays a plain `net10.0` one; the adapter
+  is chosen at run time (`OperatingSystem.IsBrowser()`). A page whose Content-Security-Policy forbids `data:` scripts
+  cannot load it.
 
 Diagnostics: set `TEXTCORE_DEBUG_IME=1` (or call `ImeLogging.Enable()`) to log to `textcore_ime.log` in the
 temporary directory.

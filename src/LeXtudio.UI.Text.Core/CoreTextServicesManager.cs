@@ -49,6 +49,11 @@ namespace LeXtudio.UI.Text.Core
                 return new LinuxIbusTextInputAdapter();
             }
 
+            if (OperatingSystem.IsBrowser())
+            {
+                return new BrowserTextInputAdapter();
+            }
+
             return new NullTextInputAdapter();
         }
     }

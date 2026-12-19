@@ -114,6 +114,40 @@ namespace LeXtudio.UI.Text.Core
         }
 
         /// <summary>
+        /// Attach this context to a page in a browser (WebAssembly). The adapter adds a hidden <c>textarea</c> to the
+        /// page; it has the keyboard focus between <see cref="NotifyFocusEnter"/> and <see cref="NotifyFocusLeave"/>,
+        /// so key events arrive on it and bubble to the document, and it follows the caret, where the input method
+        /// opens its candidate window. Use it instead of <see cref="AttachToWindowHandle"/>.
+        /// </summary>
+        /// <param name="elementSelector">
+        /// A CSS selector for the element the host draws into (its canvas): caret positions are relative to it, in
+        /// CSS pixels. Null for positions relative to the page.
+        /// </param>
+        /// <returns><c>true</c> if the element was found and the adapter attached.</returns>
+        [System.Runtime.Versioning.SupportedOSPlatform("browser")]
+        public async System.Threading.Tasks.Task<bool> AttachToBrowserElementAsync(string? elementSelector = null)
+        {
+            var adapter = _adapter as BrowserTextInputAdapter ?? new BrowserTextInputAdapter();
+            if (!await adapter.AttachAsync(elementSelector, this).ConfigureAwait(true))
+            {
+                if (!ReferenceEquals(adapter, _adapter))
+                {
+                    adapter.Dispose();
+                }
+
+                return false;
+            }
+
+            if (!ReferenceEquals(adapter, _adapter))
+            {
+                _adapter.Dispose();
+                _adapter = adapter;
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Notify the platform that the caret rectangle has changed so the IME
         /// candidate window can be repositioned.
         /// Uses <see cref="RasterizationScale"/> for adapters that require scale.

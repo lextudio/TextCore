@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. This project fo
 
 ## [Unreleased]
 
+- Added browser (WebAssembly) support through `CoreTextEditContext.AttachToBrowserElementAsync`: a hidden `textarea`
+  that takes the keyboard and the input method for a host that draws its own text.
 - Added Wayland support (text-input-unstable-v3) through `CoreTextEditContext.AttachToWaylandSurface`.
 - macOS no longer needs a native library: the adapter uses the Objective-C runtime on the window's own content view,
   so it works with any toolkit (GLFW, SDL, Uno Platform), not only inside an Uno Platform host.
