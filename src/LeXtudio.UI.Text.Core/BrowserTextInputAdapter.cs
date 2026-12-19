@@ -204,11 +204,12 @@ namespace LeXtudio.UI.Text.Core
             args.Range.EndCaretPosition = end;
             args.NewSelection.StartCaretPosition = start + text.Length;
             args.NewSelection.EndCaretPosition = start + text.Length;
-            context.RaiseTextUpdating(args);
-
             _compositionStart = start;
             _compositionLength = text.Length;
+            // The expected selection is set before the handlers run, as the macOS adapter does: a host that puts the
+            // caret elsewhere tells so with NotifySelectionChanged while it handles the update, and that wins.
             _selectionStart = _selectionEnd = start + text.Length;
+            context.RaiseTextUpdating(args);
         }
 
         private void EndComposition(CoreTextEditContext context)

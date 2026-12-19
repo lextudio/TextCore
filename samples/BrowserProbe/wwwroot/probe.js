@@ -19,6 +19,8 @@ export function draw(text, caret, composed) {
   return x;
 }
 
+export function query() { return globalThis.location.search; }
+
 export function ready() {
   document.getElementById('status').textContent = 'Click the box and type, with an input method if you have one.';
   const program = globalThis.probeExports.Program;
