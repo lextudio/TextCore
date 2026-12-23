@@ -13,6 +13,8 @@ All notable changes to this project are documented in this file. This project fo
 - Added `EndComposition`, on macOS, Android and iOS.
 - macOS: several contexts can share a window. Of those with the focus, the last one attached gets the text. Before, only
   the last one attached was known, and once that was disposed the others got no text either.
+- Wayland: leaving the focus ends the composition. Before, the next one started without `CompositionStarted`, and a host
+  took its text for final.
 - Added browser (WebAssembly) support through `CoreTextEditContext.AttachToBrowserElementAsync`: a hidden `textarea`
   that takes the keyboard and the input method for a host that draws its own text.
 - Added Wayland support (text-input-unstable-v3) through `CoreTextEditContext.AttachToWaylandSurface`.

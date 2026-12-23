@@ -198,6 +198,13 @@ namespace LeXtudio.UI.Text.Core
                 _wantsFocus = false;
                 UpdateEnabled();
             }
+
+            // The compositor drops what was being composed when the input is disabled. Left open here, it would take the
+            // next composition, which belongs to another editor, for its continuation.
+            if (_isComposing && _context is { } context)
+            {
+                EndComposition(context);
+            }
         }
 
         // The compositor routes keys to the input method itself; the host keeps the ones it does not take.
