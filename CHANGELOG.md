@@ -17,6 +17,8 @@ All notable changes to this project are documented in this file. This project fo
   the last one attached was known, and once that was disposed the others got no text either.
 - Wayland: leaving the focus ends the composition. Before, the next one started without `CompositionStarted`, and a host
   took its text for final.
+- Android: typing goes on after the user chooses another input method. Before, the new one typed nothing until the focus had
+  left the element and returned.
 - Added browser (WebAssembly) support through `CoreTextEditContext.AttachToBrowserElementAsync`: a hidden `textarea`
   that takes the keyboard and the input method for a host that draws its own text.
 - Added Wayland support (text-input-unstable-v3) through `CoreTextEditContext.AttachToWaylandSurface`.

@@ -17,7 +17,7 @@ namespace LeXtudio.UI.Text.Core
         private readonly View _view;
         private readonly CoreTextEditContext _context;
         private readonly TouchKeyboardSession _session;
-        private Connection? _connection;
+        private readonly InputConnections _connections = new();
         private bool _focused;
         private bool _disconnecting;
         private bool _reportPending;
@@ -85,7 +85,7 @@ namespace LeXtudio.UI.Text.Core
 
             _focused = false;
             _session.EndComposition();
-            _connection = null;
+            _connections.Disconnect();
             if (_context.InputPaneDisplayPolicy == CoreTextInputPaneDisplayPolicy.Automatic)
             {
                 InputMethods?.HideSoftInputFromWindow(_view.WindowToken, HideSoftInputFlags.None);
@@ -127,7 +127,7 @@ namespace LeXtudio.UI.Text.Core
         // Without a connection in between, it ends the composition first.
         private void Restart(bool composing)
         {
-            _connection = null;
+            _connections.Disconnect();
             if (InputMethods is not { } inputMethods)
             {
                 return;
@@ -160,7 +160,7 @@ namespace LeXtudio.UI.Text.Core
             _reportPending = _view.Post(() =>
             {
                 _reportPending = false;
-                if (_connection is null || _session.Known is not { } document)
+                if (!_connections.Any || _session.Known is not { } document)
                 {
                     return;
                 }
@@ -186,7 +186,7 @@ namespace LeXtudio.UI.Text.Core
             info.ImeOptions = (ImeFlags)(int)(_context.AcceptsReturn ? ImeAction.None : ImeAction.Done) | ImeFlags.NoExtractUi;
             info.InitialSelStart = document?.SelectionStart ?? -1;
             info.InitialSelEnd = document?.SelectionEnd ?? -1;
-            return _connection = new Connection(this);
+            return new Connection(this);
         }
 
         private InputTypes GetInputType(bool seesText)
@@ -210,19 +210,26 @@ namespace LeXtudio.UI.Text.Core
             return type;
         }
 
-        /// <summary>What the keyboard calls. A connection that was replaced still gets a last call; it does nothing.</summary>
+        /// <summary>What the keyboard calls. A connection that was closed or replaced still gets a last call; it does nothing.</summary>
         private sealed class Connection : BaseInputConnection
         {
             private readonly AndroidTextInputAdapter _adapter;
+            private readonly InputConnections.Entry _entry;
 
             public Connection(AndroidTextInputAdapter adapter)
-                : base(adapter._view, false) => _adapter = adapter;
+                : base(adapter._view, false)
+            {
+                _adapter = adapter;
+                _entry = adapter._connections.Open();
+            }
+
+            public override void CloseConnection() => _entry.Close(base.CloseConnection);
 
             private TouchKeyboardSession Session => _adapter._session;
 
             private bool Edit(Action<TouchKeyboardSession> edit)
             {
-                if (!ReferenceEquals(_adapter._connection, this) || !_adapter._context.IsInputActiveNow())
+                if (!_entry.IsOpen || !_adapter._context.IsInputActiveNow())
                 {
                     return false;
                 }
@@ -233,7 +240,7 @@ namespace LeXtudio.UI.Text.Core
             }
 
             private TouchKeyboardSession.Document? GetDocument() =>
-                ReferenceEquals(_adapter._connection, this) ? Session.GetDocument() : null;
+                _entry.IsOpen ? Session.GetDocument() : null;
 
             public override bool CommitText(ICharSequence? text, int newCursorPosition)
             {
