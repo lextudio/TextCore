@@ -32,7 +32,8 @@ namespace LeXtudio.UI.Text.Core
 
         private static readonly nint s_send = NativeLibrary.GetExport(NativeLibrary.Load(ObjectiveCLibrary), "objc_msgSend");
 
-        private static readonly Dictionary<nint, MacOSTextInputAdapter> s_adapters = new();
+        // By view, in the order they attached: a window can have several, such as its toolkit's and an editor's.
+        private static readonly Dictionary<nint, List<MacOSTextInputAdapter>> s_adapters = new();
         private static readonly Dictionary<(nint Class, string Selector), nint> s_originals = new();
 
         private CoreTextEditContext? _context;
@@ -89,7 +90,13 @@ namespace LeXtudio.UI.Text.Core
             _context = context;
             _window = windowHandle;
             _view = view;
-            s_adapters[view] = this;
+            if (!s_adapters.TryGetValue(view, out var adapters))
+            {
+                s_adapters[view] = adapters = new List<MacOSTextInputAdapter>();
+            }
+
+            adapters.Remove(this); // Attached again: it moves to the end.
+            adapters.Add(this);
             Log($"Attach succeeded: view class {Marshal.PtrToStringUTF8(GetClassName(cls))}.");
             return true;
         }
@@ -174,7 +181,7 @@ namespace LeXtudio.UI.Text.Core
 
             NotifyFocusLeave();
             _disposed = true;
-            if (_view != 0 && s_adapters.TryGetValue(_view, out var adapter) && ReferenceEquals(adapter, this))
+            if (_view != 0 && s_adapters.TryGetValue(_view, out var adapters) && adapters.Remove(this) && adapters.Count == 0)
             {
                 s_adapters.Remove(_view);
             }
@@ -354,11 +361,25 @@ namespace LeXtudio.UI.Text.Core
 
         // ----- Objective-C method replacements -----
 
-        private static MacOSTextInputAdapter? Active(nint view) =>
-            s_adapters.TryGetValue(view, out var adapter) && adapter._focused &&
-            adapter._context is { } context && context.IsInputActiveNow()
-                ? adapter
-                : null;
+        /// <summary>
+        /// The adapter that gets the text: of those with the focus, the last one attached. A toolkit may keep the focus for
+        /// an editor that brings its own.
+        /// </summary>
+        private static MacOSTextInputAdapter? Active(nint view)
+        {
+            if (s_adapters.TryGetValue(view, out var adapters))
+            {
+                for (int i = adapters.Count - 1; i >= 0; i--)
+                {
+                    if (adapters[i]._focused)
+                    {
+                        return adapters[i]._context is { } context && context.IsInputActiveNow() ? adapters[i] : null;
+                    }
+                }
+            }
+
+            return null;
+        }
 
         private static void Hook(nint cls)
         {
