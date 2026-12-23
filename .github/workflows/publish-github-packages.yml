@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest # the package has an iOS assembly, which only builds on a Mac
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,8 +22,14 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Install the phone workloads
+        run: dotnet workload install android ios
+
+      - name: Test
+        run: dotnet run --project tests/LeXtudio.UI.Text.Core.Tests
+
       - name: Pack
-        run: dotnet pack src/LeXtudio.UI.Text.Core/LeXtudio.UI.Text.Core.csproj -c Release -o artifacts
+        run: dotnet pack src/LeXtudio.UI.Text.Core/LeXtudio.UI.Text.Core.csproj -c Release -o artifacts -p:ValidateXcodeVersion=false
 
       - name: Push
         run: >

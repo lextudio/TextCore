@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. This project fo
 
 ## [Unreleased]
 
+- Added Android and iOS support through `CoreTextEditContext.AttachToView`, with composition, correction of words, passwords
+  and the kinds of keyboard. New for it: `IsTextPredictionEnabled`, `AcceptsReturn`, `InputPaneDisplayPolicy`,
+  `FormatUpdating`, `NotifyTextChanged` and `CoreTextInputScope.Password`. The package now has `net10.0-android` and
+  `net10.0-ios` assemblies.
+- macOS: a caret that leaves the text being composed ends the composition. Before, the composed text stayed and the chosen
+  candidate was inserted at the new place as well. Hosts report the caret with `NotifySelectionChanged`.
+- Added `EndComposition`, on macOS, Android and iOS.
 - Added browser (WebAssembly) support through `CoreTextEditContext.AttachToBrowserElementAsync`: a hidden `textarea`
   that takes the keyboard and the input method for a host that draws its own text.
 - Added Wayland support (text-input-unstable-v3) through `CoreTextEditContext.AttachToWaylandSurface`.

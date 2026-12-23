@@ -17,6 +17,8 @@ API surface and uses different approaches for platform integration:
 - In a browser (WebAssembly), it adds a hidden `textarea` to the page and turns that element's composition and input
   events into the context's events, for a host that draws its own text into a canvas. The script travels inside the
   assembly.
+- On Android, it gives the view that draws the text the `InputConnection` the on-screen keyboard talks to.
+- On iOS, it adds an invisible view that is the keyboard's first responder and answers `UITextInput` for the host's text.
 
 The package has no dependency on Uno Platform. The repository keeps its historical name, `TextCore.Uno`.
 
@@ -46,6 +48,7 @@ For advanced workflows (consuming from source, or producing packages) see `CONTR
   - `SelectionUpdating`
   - `LayoutRequested`
   - `CompositionStarted` / `CompositionCompleted` / `FocusRemoved`
+  - `FormatUpdating` — on Android and iOS, the range of the text being composed, for the host to underline.
   - `CommandReceived` — receives platform command selectors (e.g. AppKit `doCommandBySelector:` strings).
 
 Lifecycle methods:
@@ -55,8 +58,15 @@ Lifecycle methods:
 - `Task<bool> AttachToBrowserElementAsync(string? elementSelector = null)` — in a browser, attach to the page instead:
   the selector finds the element the host draws into (its canvas), and caret positions are relative to it, in CSS
   pixels. See "In a browser" below.
+- `void AttachToView(View view)` on Android and `UIView AttachToView(UIView view)` on iOS — attach to the view that draws
+  the text. See "On Android and iOS" below.
 - `void NotifyCaretRectChanged(double x, double y, double width, double height)` — the caret in window-relative logical coordinates (from the top left of the window's content); the input method places its candidate window there.
-- `void NotifySelectionChanged(CoreTextRange range)` — the editor's selection, where the next composition starts.
+- `void NotifySelectionChanged(CoreTextRange range)` — the editor's selection, where the next composition starts. Call it whenever the caret moves: on macOS,
+  Android and iOS a caret that leaves the text being composed ends the composition.
+- `void NotifyTextChanged(CoreTextRange modifiedRange, int newLength, CoreTextRange newSelection)` — the host changed its
+  text itself: an undo, a paste, a formatter.
+- `bool EndComposition()` — end a composition where it is; the composed text stays. The adapters for Windows, Linux and the
+  browser cannot do it yet and return `false`.
 - `void NotifyFocusEnter()` / `void NotifyFocusLeave()`.
 - `void Dispose()`.
 
@@ -101,6 +111,35 @@ ctx.NotifyCaretRectChanged(x, y, 1, height);  // CSS pixels from the canvas's to
 - Paste, copy and cut stay the page's own `paste`, `copy` and `cut` events, which also arrive on the textarea.
 - `FocusRemoved` is raised when the page takes the focus away (a click on another element, another tab).
 - `samples/BrowserProbe` is a small page that does all of this: `dotnet run --project samples/BrowserProbe`.
+
+### On Android and iOS
+
+```csharp
+var ctx = CoreTextServicesManager.GetForCurrentView().CreateEditContext();
+ctx.TextRequested += (s, e) => e.Request.Text = GetText();        // leave it out if the keyboard must not see the text
+ctx.SelectionRequested += (s, e) => { e.Request.StartCaretPosition = start; e.Request.EndCaretPosition = end; };
+ctx.SelectionUpdating += (s, e) => Select(e.NewStart, e.NewLength);
+ctx.TextUpdating += (s, e) => ReplaceText(e.Range, e.NewText, e.NewSelection);
+ctx.FormatUpdating += (s, e) => Underline(e.Range);
+ctx.CommandReceived += (s, e) => e.Handled = Execute(e.Command);  // deleteBackward:, deleteForward:, insertNewline:
+ctx.AttachToView(view);
+
+ctx.InputScope = CoreTextInputScope.Text;                         // what an editor of the view wants, before its focus
+ctx.IsTextPredictionEnabled = true;
+ctx.AcceptsReturn = false;
+ctx.NotifyFocusEnter();                                           // shows the keyboard
+```
+
+- One context serves all the editors a view draws. When the focus moves between them, set the properties and call
+  `NotifyFocusEnter` again without `NotifyFocusLeave`: the keyboard stays and adapts.
+- A keyboard corrects words only if it sees the text around the caret, so `TextRequested` decides that. Without it, or for
+  `CoreTextInputScope.Password`, the keyboard knows only what it composes itself.
+- `InputPaneDisplayPolicy.Manual` leaves showing and hiding the keyboard to the host.
+- On Android the view must be focusable in touch mode, return true from `OnCheckIsTextEditor` while an editor has the
+  focus, and return `ctx.CreateInputConnection(outAttrs)` from `OnCreateInputConnection`.
+- On iOS the caret rectangle is in points relative to the view.
+- Hardware keys, the edit menu and selection handles stay with the host.
+- `samples/PhoneProbe` does all of this on both platforms.
 
 ## License
 

@@ -12,5 +12,8 @@ namespace LeXtudio.UI.Text.Core
         EmailAddress = 3,
         Number = 4,
         TelephoneNumber = 5,
+
+        /// <summary>A password: the keyboard neither shows, learns nor corrects it, and never sees the text.</summary>
+        Password = 6,
     }
 }

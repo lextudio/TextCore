@@ -49,6 +49,7 @@ namespace LeXtudio.UI.Text.Core
         private bool _isComposing;
         private int _compositionStart;
         private int _compositionLength;
+        private bool _updating;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct NSRange
@@ -122,6 +123,27 @@ namespace LeXtudio.UI.Text.Core
 
             _selectionStart = Math.Min(range.StartCaretPosition, range.EndCaretPosition);
             _selectionEnd = Math.Max(range.StartCaretPosition, range.EndCaretPosition);
+            // While the host applies an update its caret can pass through other places.
+            if (!_updating && IsSelectionOutsideComposition)
+            {
+                EndComposition();
+            }
+        }
+
+        private bool IsSelectionOutsideComposition => _isComposing &&
+            (_selectionStart < _compositionStart || _selectionEnd > _compositionStart + _compositionLength);
+
+        /// <summary>The text stays as the host has it, and the input method drops its own copy of it.</summary>
+        public bool EndComposition()
+        {
+            if (_isComposing)
+            {
+                // Ended first: AppKit may call back into the view while it discards the text.
+                FinishComposition();
+                Send(Send(_view, Sel("inputContext")), Sel("discardMarkedText"));
+            }
+
+            return true;
         }
 
         public void NotifyFocusEnter()
@@ -139,13 +161,7 @@ namespace LeXtudio.UI.Text.Core
                 return;
             }
 
-            if (_isComposing)
-            {
-                // The input method drops what it was composing; the text stays as the host has it.
-                Send(Send(_view, Sel("inputContext")), Sel("discardMarkedText"));
-                EndComposition();
-            }
-
+            EndComposition();
             _focused = false;
         }
 
@@ -178,17 +194,16 @@ namespace LeXtudio.UI.Text.Core
                 if (_isComposing)
                 {
                     Replace(string.Empty, 0, 0);
-                    EndComposition();
+                    FinishComposition();
                 }
 
                 return;
             }
 
-            if (_isComposing &&
-                (_selectionStart < _compositionStart || _selectionEnd > _compositionStart + _compositionLength))
+            if (IsSelectionOutsideComposition)
             {
                 // The host moved the selection out of the composition: what was composed stays.
-                EndComposition();
+                FinishComposition();
             }
 
             if (!_isComposing)
@@ -216,7 +231,7 @@ namespace LeXtudio.UI.Text.Core
 
             if (_isComposing)
             {
-                EndComposition();
+                FinishComposition();
             }
         }
 
@@ -225,7 +240,7 @@ namespace LeXtudio.UI.Text.Core
             if (_isComposing)
             {
                 // The marked text is accepted as it is.
-                EndComposition();
+                FinishComposition();
             }
         }
 
@@ -246,10 +261,18 @@ namespace LeXtudio.UI.Text.Core
 
             _selectionStart = args.NewSelection.StartCaretPosition;
             _selectionEnd = args.NewSelection.EndCaretPosition;
-            _context!.RaiseTextUpdating(args);
+            _updating = true;
+            try
+            {
+                _context!.RaiseTextUpdating(args);
+            }
+            finally
+            {
+                _updating = false;
+            }
         }
 
-        private void EndComposition()
+        private void FinishComposition()
         {
             _isComposing = false;
             _compositionLength = 0;

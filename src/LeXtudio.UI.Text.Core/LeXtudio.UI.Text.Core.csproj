@@ -1,6 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- The phone builds need the android and ios workloads; Linux has no ios workload.
+         TextCoreDesktopOnly=true leaves both out, for a machine without them. -->
+    <TargetFrameworks>net10.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(TextCoreDesktopOnly)' != 'true'">$(TargetFrameworks);net10.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="'$(TextCoreDesktopOnly)' != 'true' and !$([MSBuild]::IsOSPlatform('linux'))">$(TargetFrameworks);net10.0-ios</TargetFrameworks>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">21.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
     <RootNamespace>LeXtudio.UI.Text.Core</RootNamespace>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
@@ -9,7 +15,7 @@
     <Authors>LeXtudio</Authors>
     <Company>LeXtudio</Company>
     <Version>$(GitVersion_SemVer)</Version>
-    <Description>Cross-platform text/IME primitives (CoreTextEditContext + Win32, macOS, Linux X11/IBus and Wayland IME adapters), fully managed. Consumers resolve their own native window handle and drive the adapter through CoreTextEditContext; this library has no dependency on Uno, WPF, WinUI, or any other UI framework.</Description>
+    <Description>Cross-platform text/IME primitives (CoreTextEditContext + Win32, macOS, Linux X11/IBus, Wayland, browser, Android and iOS adapters), fully managed. Consumers resolve their own native window handle and drive the adapter through CoreTextEditContext; this library has no dependency on Uno, WPF, WinUI, or any other UI framework.</Description>
     <PackageId>LeXtudio.UI.Text.Core</PackageId>
     <IsPackable>true</IsPackable>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
@@ -26,6 +32,15 @@
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE" Pack="true" PackagePath="/" />
     <None Include="../../images/company_logo_512.png" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="Android/**" Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) != 'android'" />
+    <Compile Remove="iOS/**" Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) != 'ios'" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LeXtudio.UI.Text.Core.Tests" />
   </ItemGroup>
 
   <ItemGroup>

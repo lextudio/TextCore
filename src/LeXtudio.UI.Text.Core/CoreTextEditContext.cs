@@ -14,7 +14,7 @@ namespace LeXtudio.UI.Text.Core
     /// and pass it to <see cref="AttachToWindowHandle"/> - there is no reflection-based window
     /// unwrapping here.
     /// </summary>
-    public sealed class CoreTextEditContext : IDisposable
+    public sealed partial class CoreTextEditContext : IDisposable
     {
         private IPlatformTextInputAdapter _adapter;
 
@@ -23,6 +23,21 @@ namespace LeXtudio.UI.Text.Core
         /// Consumers may set this to inform platform keyboards/IMEs of the expected input.
         /// </summary>
         public CoreTextInputScope InputScope { get; set; } = CoreTextInputScope.Default;
+
+        /// <summary>
+        /// Whether an on-screen keyboard may suggest, correct and capitalize text. Turn it off for text that must stay
+        /// as it was typed, such as code. Read when the context gets the focus.
+        /// </summary>
+        public bool IsTextPredictionEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Whether the text has more than one line: the Return key of an on-screen keyboard then starts a new line
+        /// instead of finishing the input. Read when the context gets the focus.
+        /// </summary>
+        public bool AcceptsReturn { get; set; }
+
+        /// <summary>Who shows and hides the on-screen keyboard. Mirrors WinUI's property of the same name.</summary>
+        public CoreTextInputPaneDisplayPolicy InputPaneDisplayPolicy { get; set; }
 
         /// <summary>
         /// Rasterization scale used when converting logical caret coordinates to
@@ -72,6 +87,12 @@ namespace LeXtudio.UI.Text.Core
 
         /// <summary>Occurs when IME composition completes.</summary>
         public event TypedEventHandler<CoreTextEditContext, CoreTextCompositionCompletedEventArgs>? CompositionCompleted;
+
+        /// <summary>
+        /// Occurs on Android and iOS when the range of the text being composed changes, which is what the host
+        /// underlines. The range is empty when the composition is over.
+        /// </summary>
+        public event TypedEventHandler<CoreTextEditContext, CoreTextFormatUpdatingEventArgs>? FormatUpdating;
 
         /// <summary>Occurs when focus is removed from the text context.</summary>
         public event TypedEventHandler<CoreTextEditContext, object>? FocusRemoved;
@@ -184,6 +205,30 @@ namespace LeXtudio.UI.Text.Core
         public void NotifySelectionChanged(CoreTextRange range) => _adapter.NotifySelectionChanged(range);
 
         /// <summary>
+        /// Notify the platform that the host changed its text without the input method: an undo, a paste, a formatter.
+        /// Mirrors WinUI's method of the same name. Calls made while handling an event of this context are not needed
+        /// and are ignored.
+        /// </summary>
+        /// <param name="modifiedRange">The text that was replaced, in positions before the change.</param>
+        /// <param name="newLength">The length of the text that replaced it.</param>
+        /// <param name="newSelection">The selection after the change.</param>
+        public void NotifyTextChanged(CoreTextRange modifiedRange, int newLength, CoreTextRange newSelection)
+        {
+            _adapter.NotifyTextChanged();
+            _adapter.NotifySelectionChanged(newSelection);
+        }
+
+        /// <summary>
+        /// End a composition where it is, for example before the host moves the caret of an editor that does not report
+        /// its positions: the composed text stays in the host's text and the input method starts afresh.
+        /// </summary>
+        /// <returns>
+        /// <c>true</c> on macOS, Android and iOS. The adapters for Windows, Linux and the browser cannot do it yet
+        /// and return <c>false</c>.
+        /// </returns>
+        public bool EndComposition() => _adapter.EndComposition();
+
+        /// <summary>
         /// Forward a key event to the platform IME for processing.
         /// Returns <c>true</c> if the IME consumed the key (caller should suppress normal handling).
         /// </summary>
@@ -219,6 +264,9 @@ namespace LeXtudio.UI.Text.Core
 
         /// <summary>Raise the <see cref="CompositionCompleted"/> event.</summary>
         public void RaiseCompositionCompleted() => CompositionCompleted?.Invoke(this, new CoreTextCompositionCompletedEventArgs());
+
+        /// <summary>Raise the <see cref="FormatUpdating"/> event.</summary>
+        public void RaiseFormatUpdating(CoreTextFormatUpdatingEventArgs e) => FormatUpdating?.Invoke(this, e);
 
         /// <summary>Raise the <see cref="FocusRemoved"/> event.</summary>
         public void RaiseFocusRemoved() => FocusRemoved?.Invoke(this, EventArgs.Empty);

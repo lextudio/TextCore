@@ -8,10 +8,26 @@ namespace LeXtudio.UI.Text.Core
     public class CoreTextTextRequest
     {
         /// <summary>Initializes a new instance with the provided text.</summary>
-        public CoreTextTextRequest(string text) => Text = text;
+        public CoreTextTextRequest(string text) => _text = text;
+
+        private string _text;
 
         /// <summary>The text payload for the request. Handlers may set this value.</summary>
-        public string Text { get; set; }
+        public string Text
+        {
+            get => _text;
+            set
+            {
+                _text = value;
+                IsTextAvailable = true;
+            }
+        }
+
+        /// <summary>
+        /// Whether a handler set <see cref="Text"/>. A host that leaves it alone keeps its text to itself: the input
+        /// method then works without the words around the caret, so there is no autocorrection.
+        /// </summary>
+        public bool IsTextAvailable { get; private set; }
 
         /// <summary>
         /// Compatibility alias: WinUI uses a `Range` with `StartCaretPosition`/`EndCaretPosition`.

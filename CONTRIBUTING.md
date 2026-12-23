@@ -31,6 +31,14 @@ git submodule update --init --recursive
   is chosen at run time (`OperatingSystem.IsBrowser()`). A page whose Content-Security-Policy forbids `data:` scripts
   cannot load it.
 
+- Android (`net10.0-android`, `Android/`): a `BaseInputConnection` for the host's view.
+- iOS (`net10.0-ios`, `iOS/`): an invisible `UIView` that implements `UITextInput`.
+- Both phones share `TouchKeyboardSession.cs`, which turns what a keyboard asks for into the context's events. It has no
+  platform code, so `dotnet run --project tests/LeXtudio.UI.Text.Core.Tests` tests it anywhere.
+
+The phone assemblies need the `android` and `ios` workloads; Linux builds without the iOS one. Without the workloads, build
+with `-p:TextCoreDesktopOnly=true`. A release is packed on macOS, because the package contains all three assemblies.
+
 Diagnostics: set `TEXTCORE_DEBUG_IME=1` (or call `ImeLogging.Enable()`) to log to `textcore_ime.log` in the
 temporary directory.
 

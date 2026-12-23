@@ -42,6 +42,15 @@ namespace LeXtudio.UI.Text.Core
         /// </summary>
         void NotifySelectionChanged(CoreTextRange range) { }
 
+        /// <summary>Notify the adapter that the host changed its text. Default implementation is a no-op.</summary>
+        void NotifyTextChanged() { }
+
+        /// <summary>
+        /// End a composition where it is: the text stays and the input method drops what it holds.
+        /// Returns false on platforms where the adapter cannot do that.
+        /// </summary>
+        bool EndComposition() => false;
+
         /// <summary>
         /// Forward a key event to the platform IME. Returns true if the IME consumed the key.
         /// On platforms without native IME key forwarding this returns false.
