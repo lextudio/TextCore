@@ -48,7 +48,7 @@ For advanced workflows (consuming from source, or producing packages) see `CONTR
   - `SelectionUpdating`
   - `LayoutRequested`
   - `CompositionStarted` / `CompositionCompleted` / `FocusRemoved`
-  - `FormatUpdating` — on Android and iOS, the range of the text being composed, for the host to underline.
+  - `FormatUpdating` — on Android and iOS, the range of the text being composed, for the host to underline. An element that draws its own text can implement `ICoreTextCompositionTarget`, and the host passes it the length.
   - `CommandReceived` — receives platform command selectors (e.g. AppKit `doCommandBySelector:` strings).
 
 Lifecycle methods:
