@@ -1,9 +1,24 @@
 LeXtudio.UI.Text.Core — Packaging and Signing
 ---------------------------------------------
 
-This repository ships the `LeXtudio.UI.Text.Core` library. To produce a signed
-NuGet package (Windows-only), a script is provided that uses `signtool.exe` to
-sign binaries and `nuget.exe` to sign the produced `.nupkg` files.
+This repository ships the `LeXtudio.UI.Text.Core` library. A release is built once,
+by GitHub Actions, and signed on Windows.
+
+Releasing
+---------
+
+1. Push a tag such as `v1.4.4`. `.github/workflows/publish-github-packages.yml` tests and packs that version, checks the
+   symbols (`.github/check-symbols.ps1`), pushes the `.nupkg` to GitHub Packages and keeps the `.nupkg` and the `.snupkg` as
+   the artifact `packages` for 90 days. GitHub Packages takes no symbol packages.
+2. On Windows, with the code signing certificate in `Cert:\CurrentUser\My` and the GitHub CLI signed in:
+
+   ```powershell
+   ./dist.publish2nugetdotorg.ps1 -Version 1.4.4         # downloads and signs both files, pushes nothing
+   ./dist.publish2nugetdotorg.ps1 -Version 1.4.4 -Push   # pushes both to nuget.org
+   ```
+
+A local signed build (Windows)
+------------------------------
 
 1. Requirements
   - .NET SDK (`dotnet`).
@@ -31,4 +46,4 @@ sign binaries and `nuget.exe` to sign the produced `.nupkg` files.
 5. Notes
   - The script will download `nuget.exe` into `tools\` if not already present.
   - `signtool.exe` must be available (either in PATH or installed with the Windows SDK).
-  - Publishing to NuGet.org is intentionally separate — use `dist.publish2nugetdotorg.bat` to push packages.
+  - These packages are for trying things out: do not push them to nuget.org.

@@ -31,6 +31,11 @@ jobs:
       - name: Pack
         run: dotnet pack src/LeXtudio.UI.Text.Core/LeXtudio.UI.Text.Core.csproj -c Release -o artifacts -p:ValidateXcodeVersion=false
 
+      # nuget.org refuses a symbol package that does not belong to its package, and a version cannot be repaired.
+      - name: Check the symbols
+        shell: pwsh
+        run: ./.github/check-symbols.ps1 artifacts ${{ github.sha }}
+
       - name: Push
         run: >
           dotnet nuget push "artifacts/*.nupkg"
@@ -38,7 +43,12 @@ jobs:
           --api-key "${{ secrets.GITHUB_TOKEN }}"
           --skip-duplicate
 
+      # GitHub Packages keeps no .snupkg: dist.publish2nugetdotorg.ps1 takes both kinds from this artifact.
       - uses: actions/upload-artifact@v4
         with:
           name: packages
-          path: artifacts/*
+          path: |
+            artifacts/*.nupkg
+            artifacts/*.snupkg
+          if-no-files-found: error
+          retention-days: 90
