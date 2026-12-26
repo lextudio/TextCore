@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   publish:
-    runs-on: macos-latest # the package has an iOS assembly, which only builds on a Mac
+    runs-on: windows-2025 # the iOS assembly builds here too, and macOS machines are scarce; Linux has no ios workload
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,7 +29,7 @@ jobs:
         run: dotnet run --project tests/LeXtudio.UI.Text.Core.Tests
 
       - name: Pack
-        run: dotnet pack src/LeXtudio.UI.Text.Core/LeXtudio.UI.Text.Core.csproj -c Release -o artifacts -p:ValidateXcodeVersion=false
+        run: dotnet pack src/LeXtudio.UI.Text.Core/LeXtudio.UI.Text.Core.csproj -c Release -o artifacts
 
       # nuget.org refuses a symbol package that does not belong to its package, and a version cannot be repaired.
       - name: Check the symbols
