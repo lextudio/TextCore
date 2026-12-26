@@ -301,23 +301,24 @@ namespace LeXtudio.UI.Text.Core
         // ----- The kind of keyboard -----
 
         private bool IsProse => _context.IsTextPredictionEnabled &&
-            _context.InputScope is CoreTextInputScope.Default or CoreTextInputScope.Text;
+            _context.InputScope.GetKeyboard() == KeyboardKind.Text;
 
         // Correcting a word takes the text around the caret.
         private bool Corrects => IsProse && _session.GetDocument() != null;
 
         [Export("keyboardType")]
-        public UIKeyboardType KeyboardType => _context.InputScope switch
+        public UIKeyboardType KeyboardType => _context.InputScope.GetKeyboard() switch
         {
-            CoreTextInputScope.Number => UIKeyboardType.DecimalPad,
-            CoreTextInputScope.TelephoneNumber => UIKeyboardType.PhonePad,
-            CoreTextInputScope.EmailAddress => UIKeyboardType.EmailAddress,
-            CoreTextInputScope.Url => UIKeyboardType.Url,
+            KeyboardKind.Digits or KeyboardKind.PinDigits => UIKeyboardType.NumberPad,
+            KeyboardKind.Number => UIKeyboardType.DecimalPad,
+            KeyboardKind.Phone => UIKeyboardType.PhonePad,
+            KeyboardKind.Email => UIKeyboardType.EmailAddress,
+            KeyboardKind.Url => UIKeyboardType.Url,
             _ => UIKeyboardType.Default,
         };
 
         [Export("secureTextEntry")]
-        public bool SecureTextEntry => _context.InputScope == CoreTextInputScope.Password;
+        public bool SecureTextEntry => _context.InputScope.IsSecret();
 
         [Export("autocorrectionType")]
         public UITextAutocorrectionType AutocorrectionType =>
@@ -340,7 +341,8 @@ namespace LeXtudio.UI.Text.Core
             _context.IsTextPredictionEnabled ? UITextSmartDashesType.Default : UITextSmartDashesType.No;
 
         [Export("returnKeyType")]
-        public UIReturnKeyType ReturnKeyType => _context.AcceptsReturn ? UIReturnKeyType.Default : UIReturnKeyType.Done;
+        public UIReturnKeyType ReturnKeyType => _context.AcceptsReturn ? UIReturnKeyType.Default
+            : _context.InputScope.GetKeyboard() == KeyboardKind.Search ? UIReturnKeyType.Search : UIReturnKeyType.Done;
 
         private sealed class TextPosition(int offset) : UITextPosition
         {

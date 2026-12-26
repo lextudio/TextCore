@@ -113,14 +113,8 @@ namespace LeXtudio.UI.Text.Core
         /// <inheritdoc />
         public void NotifySelectionChanged(CoreTextRange range)
         {
-            if (range is null)
-            {
-                _selectionStart = _selectionEnd = 0;
-                return;
-            }
-
-            _selectionStart = Math.Min(range.StartCaretPosition, range.EndCaretPosition);
-            _selectionEnd = Math.Max(range.StartCaretPosition, range.EndCaretPosition);
+            _selectionStart = range.Low;
+            _selectionEnd = range.High;
         }
 
         private void OnEvent(int kind, string data)
@@ -139,16 +133,16 @@ namespace LeXtudio.UI.Text.Core
                     break;
                 case CompositionUpdate:
                     BeginComposition(context);
-                    Update(context, data);
+                    Update(context, data, isFinal: false);
                     break;
                 case CompositionEnd:
                     // The committed text, or nothing when the input method dropped what it was composing.
                     BeginComposition(context);
-                    Update(context, data);
+                    Update(context, data, isFinal: true);
                     EndComposition(context);
                     break;
                 case Text:
-                    Update(context, data);
+                    Update(context, data, isFinal: false);
                     break;
                 case Command:
                     context.RaiseCommandReceived(new CoreTextCommandReceivedEventArgs(data));
@@ -184,7 +178,7 @@ namespace LeXtudio.UI.Text.Core
         }
 
         // Replaces the text being composed, or the selection when nothing is, as the other adapters do.
-        private void Update(CoreTextEditContext context, string text)
+        private void Update(CoreTextEditContext context, string text, bool isFinal)
         {
             int start;
             int end;
@@ -199,17 +193,21 @@ namespace LeXtudio.UI.Text.Core
                 end = _selectionEnd;
             }
 
-            var args = new CoreTextTextUpdatingEventArgs(text);
-            args.Range.StartCaretPosition = start;
-            args.Range.EndCaretPosition = end;
-            args.NewSelection.StartCaretPosition = start + text.Length;
-            args.NewSelection.EndCaretPosition = start + text.Length;
+            (int oldStart, int oldEnd, int oldLength) = (_selectionStart, _selectionEnd, _compositionLength);
+            int caret = start + text.Length;
             _compositionStart = start;
             _compositionLength = text.Length;
             // The expected selection is set before the handlers run, as the macOS adapter does: a host that puts the
             // caret elsewhere tells so with NotifySelectionChanged while it handles the update, and that wins.
-            _selectionStart = _selectionEnd = start + text.Length;
-            context.RaiseTextUpdating(args);
+            _selectionStart = _selectionEnd = caret;
+            if (!context.UpdateText(new CoreTextTextUpdatingEventArgs(text, new(start, end), new(caret, caret)), isFinal))
+            {
+                _compositionLength = oldLength;
+                if (_selectionStart == caret && _selectionEnd == caret)
+                {
+                    (_selectionStart, _selectionEnd) = (oldStart, oldEnd);
+                }
+            }
         }
 
         private void EndComposition(CoreTextEditContext context)

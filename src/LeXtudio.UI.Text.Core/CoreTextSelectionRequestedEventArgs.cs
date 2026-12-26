@@ -3,7 +3,7 @@ using System;
 namespace LeXtudio.UI.Text.Core
 {
     /// <summary>Event arguments for a selection request.</summary>
-    public class CoreTextSelectionRequestedEventArgs : EventArgs
+    public sealed class CoreTextSelectionRequestedEventArgs : EventArgs
     {
         /// <summary>Creates a new instance wrapping the specified selection request.</summary>
         public CoreTextSelectionRequestedEventArgs(CoreTextSelectionRequest request) => Request = request;

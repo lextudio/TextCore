@@ -21,6 +21,7 @@ namespace LeXtudio.UI.Text.Core
 
         // IMM32 composition string indices
         private const int GCS_COMPSTR = 0x0008;
+        private const int GCS_RESULTREADSTR = 0x0200;
         private const int GCS_RESULTSTR = 0x0800;
 
         // IMM32 composition form styles
@@ -105,15 +106,8 @@ namespace LeXtudio.UI.Text.Core
         /// <inheritdoc />
         public void NotifySelectionChanged(CoreTextRange range)
         {
-            if (range is null)
-            {
-                _selectionStart = 0;
-                _selectionEnd = 0;
-                return;
-            }
-
-            _selectionStart = Math.Min(range.StartCaretPosition, range.EndCaretPosition);
-            _selectionEnd = Math.Max(range.StartCaretPosition, range.EndCaretPosition);
+            _selectionStart = range.Low;
+            _selectionEnd = range.High;
         }
 
         /// <inheritdoc />
@@ -194,15 +188,10 @@ namespace LeXtudio.UI.Text.Core
 
                 int rangeStart = _compositionStart;
                 int rangeEnd = _compositionStart + _compositionLength;
-                var args = new CoreTextTextUpdatingEventArgs(comp);
-                args.Range.StartCaretPosition = rangeStart;
-                args.Range.EndCaretPosition = rangeEnd;
-                args.NewSelection.StartCaretPosition = rangeStart + comp.Length;
-                args.NewSelection.EndCaretPosition = rangeStart + comp.Length;
-                _compositionLength = comp.Length;
-                _selectionStart = args.NewSelection.StartCaretPosition;
-                _selectionEnd = args.NewSelection.EndCaretPosition;
-                _context?.RaiseTextUpdating(args);
+                if (Update(comp, rangeStart, rangeEnd, isFinal: false))
+                {
+                    _compositionLength = comp.Length;
+                }
             }
 
             if ((flags & GCS_RESULTSTR) != 0)
@@ -213,18 +202,31 @@ namespace LeXtudio.UI.Text.Core
                 {
                     int rangeStart = _isComposing ? _compositionStart : _selectionStart;
                     int rangeEnd = _isComposing ? (_compositionStart + _compositionLength) : _selectionEnd;
-                    var args = new CoreTextTextUpdatingEventArgs(result);
-                    args.Range.StartCaretPosition = rangeStart;
-                    args.Range.EndCaretPosition = rangeEnd;
-                    args.NewSelection.StartCaretPosition = rangeStart + result.Length;
-                    args.NewSelection.EndCaretPosition = rangeStart + result.Length;
-                    _selectionStart = args.NewSelection.StartCaretPosition;
-                    _selectionEnd = args.NewSelection.EndCaretPosition;
                     _compositionLength = 0;
                     _isComposing = false;
-                    _context?.RaiseTextUpdating(args);
+                    Update(result, rangeStart, rangeEnd, isFinal: true, GetCompositionString(GCS_RESULTREADSTR));
                 }
             }
+        }
+
+        /// <summary>Replaces a range and puts the caret after the new text, unless the host refuses.</summary>
+        private bool Update(string text, int start, int end, bool isFinal, string? reading = null)
+        {
+            (int oldStart, int oldEnd) = (_selectionStart, _selectionEnd);
+            int caret = start + text.Length;
+            _selectionStart = _selectionEnd = caret;
+            if (_context is not { } context || context.UpdateText(
+                new CoreTextTextUpdatingEventArgs(text, new(start, end), new(caret, caret)), isFinal, reading))
+            {
+                return true;
+            }
+
+            if (_selectionStart == caret && _selectionEnd == caret)
+            {
+                (_selectionStart, _selectionEnd) = (oldStart, oldEnd);
+            }
+
+            return false;
         }
 
         private string GetCompositionString(int dwIndex)

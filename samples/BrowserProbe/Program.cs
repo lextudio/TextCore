@@ -62,7 +62,7 @@ public static partial class Program
     {
         int composed = s_compositionStart < 0 ? 0 : Math.Max(0, s_caret - s_compositionStart);
         double x = Draw(s_text.ToString(), s_caret, composed);
-        s_context?.NotifySelectionChanged(new CoreTextRange { StartCaretPosition = s_caret, EndCaretPosition = s_caret });
+        s_context?.NotifySelectionChanged(new CoreTextRange(s_caret, s_caret));
         s_context?.NotifyCaretRectChanged(x, 8, 1, 24);
     }
 

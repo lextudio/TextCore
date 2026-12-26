@@ -183,7 +183,13 @@ namespace LeXtudio.UI.Text.Core
 
             TouchKeyboardSession.Document? document = _session.GetDocument();
             info.InputType = GetInputType(document != null);
-            info.ImeOptions = (ImeFlags)(int)(_context.AcceptsReturn ? ImeAction.None : ImeAction.Done) | ImeFlags.NoExtractUi;
+            info.ImeOptions = (ImeFlags)(int)(_context.AcceptsReturn ? ImeAction.None
+                : _context.InputScope.GetKeyboard() == KeyboardKind.Search ? ImeAction.Search : ImeAction.Done) | ImeFlags.NoExtractUi;
+            if (_context.InputScope.GetKeyboard() == KeyboardKind.Private && OperatingSystem.IsAndroidVersionAtLeast(26))
+            {
+                info.ImeOptions |= ImeFlags.NoPersonalizedLearning;
+            }
+
             info.InitialSelStart = document?.SelectionStart ?? -1;
             info.InitialSelEnd = document?.SelectionEnd ?? -1;
             return new Connection(this);
@@ -191,14 +197,18 @@ namespace LeXtudio.UI.Text.Core
 
         private InputTypes GetInputType(bool seesText)
         {
-            InputTypes type = _context.InputScope switch
+            InputTypes type = _context.InputScope.GetKeyboard() switch
             {
-                CoreTextInputScope.Password => InputTypes.ClassText | InputTypes.TextVariationPassword,
-                CoreTextInputScope.Number => InputTypes.ClassNumber | InputTypes.NumberFlagDecimal | InputTypes.NumberFlagSigned,
-                CoreTextInputScope.TelephoneNumber => InputTypes.ClassPhone,
-                CoreTextInputScope.EmailAddress => InputTypes.ClassText | InputTypes.TextVariationEmailAddress,
-                CoreTextInputScope.Url => InputTypes.ClassText | InputTypes.TextVariationUri,
+                KeyboardKind.Password => InputTypes.ClassText | InputTypes.TextVariationPassword,
+                KeyboardKind.PinDigits => InputTypes.ClassNumber | InputTypes.NumberVariationPassword,
+                KeyboardKind.Digits => InputTypes.ClassNumber,
+                KeyboardKind.Number => InputTypes.ClassNumber | InputTypes.NumberFlagDecimal | InputTypes.NumberFlagSigned,
+                KeyboardKind.Phone => InputTypes.ClassPhone,
+                KeyboardKind.Email => InputTypes.ClassText | InputTypes.TextVariationEmailAddress,
+                KeyboardKind.Url => InputTypes.ClassText | InputTypes.TextVariationUri,
+                KeyboardKind.Plain or KeyboardKind.Private => InputTypes.ClassText | InputTypes.TextFlagNoSuggestions,
                 _ when !_context.IsTextPredictionEnabled => InputTypes.ClassText | InputTypes.TextFlagNoSuggestions,
+                KeyboardKind.Search => InputTypes.ClassText | (seesText ? InputTypes.TextFlagAutoCorrect : 0),
                 // Correcting a word takes the text around the caret.
                 _ => InputTypes.ClassText | InputTypes.TextFlagCapSentences | (seesText ? InputTypes.TextFlagAutoCorrect : 0),
             };

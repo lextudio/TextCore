@@ -122,14 +122,8 @@ namespace LeXtudio.UI.Text.Core
 
         public void NotifySelectionChanged(CoreTextRange range)
         {
-            if (range is null)
-            {
-                _selectionStart = _selectionEnd = 0;
-                return;
-            }
-
-            _selectionStart = Math.Min(range.StartCaretPosition, range.EndCaretPosition);
-            _selectionEnd = Math.Max(range.StartCaretPosition, range.EndCaretPosition);
+            _selectionStart = range.Low;
+            _selectionEnd = range.High;
             // While the host applies an update its caret can pass through other places.
             if (!_updating && IsSelectionOutsideComposition)
             {
@@ -200,7 +194,7 @@ namespace LeXtudio.UI.Text.Core
             {
                 if (_isComposing)
                 {
-                    Replace(string.Empty, 0, 0);
+                    Replace(string.Empty, 0, 0, isFinal: false);
                     FinishComposition();
                 }
 
@@ -225,7 +219,7 @@ namespace LeXtudio.UI.Text.Core
                 ? text.Length
                 : (int)Math.Min(selected.Location, (nuint)text.Length);
             int selectedEnd = (int)Math.Min((nuint)selectedStart + selected.Length, (nuint)text.Length);
-            Replace(text, selectedStart, selectedEnd);
+            Replace(text, selectedStart, selectedEnd, isFinal: false);
         }
 
         private void InsertText(string text)
@@ -233,7 +227,7 @@ namespace LeXtudio.UI.Text.Core
             SyncSelectionFromContext();
             if (text.Length > 0 || _isComposing)
             {
-                Replace(text, text.Length, text.Length);
+                Replace(text, text.Length, text.Length, isFinal: true);
             }
 
             if (_isComposing)
@@ -252,26 +246,31 @@ namespace LeXtudio.UI.Text.Core
         }
 
         /// <summary>Replaces the composition, or the selection, with text, and selects within it.</summary>
-        private void Replace(string text, int selectedStart, int selectedEnd)
+        private void Replace(string text, int selectedStart, int selectedEnd, bool isFinal)
         {
             int start = _isComposing ? _compositionStart : _selectionStart;
             int end = _isComposing ? _compositionStart + _compositionLength : _selectionEnd;
-            var args = new CoreTextTextUpdatingEventArgs(text);
-            args.Range.StartCaretPosition = start;
-            args.Range.EndCaretPosition = end;
-            args.NewSelection.StartCaretPosition = start + selectedStart;
-            args.NewSelection.EndCaretPosition = start + selectedEnd;
+            (int oldStart, int oldEnd, int oldLength) = (_selectionStart, _selectionEnd, _compositionLength);
+            var selection = new CoreTextRange(start + selectedStart, start + selectedEnd);
+            var args = new CoreTextTextUpdatingEventArgs(text, new(start, end), selection);
             if (_isComposing)
             {
                 _compositionLength = text.Length;
             }
 
-            _selectionStart = args.NewSelection.StartCaretPosition;
-            _selectionEnd = args.NewSelection.EndCaretPosition;
+            _selectionStart = selection.StartCaretPosition;
+            _selectionEnd = selection.EndCaretPosition;
             _updating = true;
             try
             {
-                _context!.RaiseTextUpdating(args);
+                if (!_context!.UpdateText(args, isFinal))
+                {
+                    _compositionLength = oldLength;
+                    if (_selectionStart == selection.StartCaretPosition && _selectionEnd == selection.EndCaretPosition)
+                    {
+                        (_selectionStart, _selectionEnd) = (oldStart, oldEnd);
+                    }
+                }
             }
             finally
             {
@@ -321,11 +320,10 @@ namespace LeXtudio.UI.Text.Core
             {
                 var request = new CoreTextLayoutRequest();
                 int start = range.Location == NotFound ? _selectionStart : (int)Math.Min(range.Location, (nuint)int.MaxValue);
-                request.Range.StartCaretPosition = start;
-                request.Range.EndCaretPosition = start + (int)Math.Min(range.Length, (nuint)(int.MaxValue - start));
+                request.Range = new(start, start + (int)Math.Min(range.Length, (nuint)(int.MaxValue - start)));
                 context.RaiseLayoutRequested(new CoreTextLayoutRequestedEventArgs(request));
                 CoreTextRect text = request.LayoutBounds.TextBounds;
-                if (text.Width > 0 || text.Height > 0)
+                if (!request.IsCanceled && !text.IsEmpty)
                 {
                     nint screens = Send(GetClass("NSScreen"), Sel("screens"));
                     nint primary = screens == 0 ? 0 : ((delegate* unmanaged<nint, nint, nuint, nint>)s_send)(screens, Sel("objectAtIndex:"), 0);
@@ -338,22 +336,31 @@ namespace LeXtudio.UI.Text.Core
                         Height = Math.Max(1, text.Height),
                     };
                 }
+
+                CoreTextRect inContent = request.LayoutBoundsVisualPixels.TextBounds;
+                if (!request.IsCanceled && !inContent.IsEmpty)
+                {
+                    return OnScreen(inContent);
+                }
             }
 
             return CaretOnScreen();
         }
 
         /// <summary>The caret on the screen, in AppKit's coordinates (origin at the bottom left of the primary screen).</summary>
-        private NSRect CaretOnScreen()
+        private NSRect CaretOnScreen() => OnScreen(new CoreTextRect(_caretX, _caretY, _caretWidth, _caretHeight));
+
+        /// <summary>A rectangle of the window's content (from its top left) on the screen, in AppKit's coordinates.</summary>
+        private NSRect OnScreen(CoreTextRect rect)
         {
             NSRect bounds = SendRect(_view, Sel("bounds"));
             bool flipped = ((delegate* unmanaged<nint, nint, byte>)s_send)(_view, Sel("isFlipped")) != 0;
             var inView = new NSRect
             {
-                X = _caretX,
-                Y = flipped ? _caretY : bounds.Height - _caretY - _caretHeight,
-                Width = Math.Max(1, _caretWidth),
-                Height = Math.Max(1, _caretHeight),
+                X = rect.X,
+                Y = flipped ? rect.Y : bounds.Height - rect.Y - rect.Height,
+                Width = Math.Max(1, rect.Width),
+                Height = Math.Max(1, rect.Height),
             };
             NSRect inWindow = SendRect(_view, Sel("convertRect:toView:"), inView, 0);
             return SendRect(_window, Sel("convertRectToScreen:"), inWindow);

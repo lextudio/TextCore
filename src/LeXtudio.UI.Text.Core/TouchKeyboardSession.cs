@@ -46,15 +46,15 @@ namespace LeXtudio.UI.Text.Core
         /// <summary>The host's text and selection now, or null when it keeps its text to itself.</summary>
         public Document? GetDocument()
         {
-            if (_context.InputScope == CoreTextInputScope.Password)
+            if (_context.InputScope.IsSecret())
             {
                 return null;
             }
 
             var request = new CoreTextTextRequest(string.Empty);
-            request.Range.EndCaretPosition = int.MaxValue;
+            request.Range = new(0, int.MaxValue);
             _context.RaiseTextRequested(new CoreTextTextRequestedEventArgs(request));
-            if (!request.IsTextAvailable || request.Text is not { } text)
+            if (!request.IsTextAvailable || request.IsCanceled || request.Text is not { } text)
             {
                 return null;
             }
@@ -97,9 +97,9 @@ namespace LeXtudio.UI.Text.Core
                 {
                     // Android composes nothing to delete the selection.
                     (int from, int to) = GetSelection();
-                    if (to > from)
+                    if (to > from && !Replace(from, to, string.Empty, 0, 0))
                     {
-                        Replace(from, to, string.Empty, 0, 0);
+                        Reject();
                     }
 
                     return;
@@ -114,8 +114,11 @@ namespace LeXtudio.UI.Text.Core
             int oldEnd = CompositionEnd;
             CompositionLength = text.Length;
             selectionStart = Math.Clamp(selectionStart, 0, text.Length);
-            Replace(at, oldEnd, text, selectionStart, Math.Clamp(selectionEnd, selectionStart, text.Length));
-            if (text.Length == 0)
+            if (!Replace(at, oldEnd, text, selectionStart, Math.Clamp(selectionEnd, selectionStart, text.Length)))
+            {
+                Reject();
+            }
+            else if (text.Length == 0)
             {
                 EndComposition();
             }
@@ -133,15 +136,22 @@ namespace LeXtudio.UI.Text.Core
                 int start = CompositionStart;
                 int end = CompositionEnd;
                 CompositionLength = text.Length;
-                Replace(start, end, text, text.Length, text.Length);
-                EndComposition();
+                if (Replace(start, end, text, text.Length, text.Length, isFinal: true))
+                {
+                    EndComposition();
+                }
+                else
+                {
+                    Reject();
+                }
+
                 return;
             }
 
             (int from, int to) = GetSelection();
-            if (text.Length > 0 || to > from)
+            if ((text.Length > 0 || to > from) && !Replace(from, to, text, text.Length, text.Length))
             {
-                Replace(from, to, text, text.Length, text.Length);
+                Reject();
             }
         }
 
@@ -193,7 +203,10 @@ namespace LeXtudio.UI.Text.Core
 
             (start, end) = Bounds(document, start, end);
             EndComposition();
-            Replace(start, end, text, text.Length, text.Length);
+            if (!Replace(start, end, text, text.Length, text.Length))
+            {
+                Reject();
+            }
         }
 
         /// <summary>Selects a range of the document.</summary>
@@ -205,8 +218,12 @@ namespace LeXtudio.UI.Text.Core
             }
 
             (start, end) = Bounds(document, start, end);
-            Update(() => _context.RaiseSelectionUpdating(
-                new CoreTextSelectionUpdatingEventArgs { NewStart = start, NewLength = end - start }));
+            var args = new CoreTextSelectionUpdatingEventArgs { NewStart = start, NewLength = end - start };
+            Update(() => _context.RaiseSelectionUpdating(args));
+            if (args.Result != CoreTextSelectionUpdatingResult.Succeeded)
+            {
+                Changed?.Invoke();
+            }
         }
 
         /// <summary>
@@ -220,17 +237,23 @@ namespace LeXtudio.UI.Text.Core
             if (GetDocument() is { } document)
             {
                 int afterEnd = (int)Math.Min(document.Text.Length, (long)document.SelectionEnd + after);
+                bool done = true;
                 if (afterEnd > document.SelectionEnd)
                 {
                     int length = document.SelectionEnd - document.SelectionStart;
-                    Replace(document.SelectionEnd, afterEnd, string.Empty, -length, 0);
+                    done = Replace(document.SelectionEnd, afterEnd, string.Empty, -length, 0);
                 }
 
                 int beforeStart = Math.Max(0, document.SelectionStart - before);
                 if (beforeStart < document.SelectionStart)
                 {
                     int length = document.SelectionEnd - document.SelectionStart;
-                    Replace(beforeStart, document.SelectionStart, string.Empty, 0, length);
+                    done &= Replace(beforeStart, document.SelectionStart, string.Empty, 0, length);
+                }
+
+                if (!done)
+                {
+                    Reject();
                 }
 
                 return;
@@ -257,10 +280,10 @@ namespace LeXtudio.UI.Text.Core
         }
 
         /// <summary>The host's selection is now this one.</summary>
-        public void OnSelectionChanged(CoreTextRange? range)
+        public void OnSelectionChanged(CoreTextRange range)
         {
-            _selectionStart = range is null ? 0 : Math.Max(0, Math.Min(range.StartCaretPosition, range.EndCaretPosition));
-            _selectionEnd = range is null ? 0 : Math.Max(_selectionStart, Math.Max(range.StartCaretPosition, range.EndCaretPosition));
+            _selectionStart = Math.Max(0, range.Low);
+            _selectionEnd = Math.Max(_selectionStart, range.High);
             OnHostChanged();
         }
 
@@ -304,16 +327,30 @@ namespace LeXtudio.UI.Text.Core
             Update(_context.RaiseCompositionStarted);
         }
 
-        private void Replace(int start, int end, string text, int selectionStart, int selectionEnd)
+        /// <returns><c>false</c> when the host left its text as it was.</returns>
+        private bool Replace(int start, int end, string text, int selectionStart, int selectionEnd, bool isFinal = false)
         {
-            var args = new CoreTextTextUpdatingEventArgs(text);
-            args.Range.StartCaretPosition = start;
-            args.Range.EndCaretPosition = end;
-            args.NewSelection.StartCaretPosition = start + selectionStart;
-            args.NewSelection.EndCaretPosition = start + selectionEnd;
-            _selectionStart = args.NewSelection.StartCaretPosition;
-            _selectionEnd = args.NewSelection.EndCaretPosition;
-            Update(() => _context.RaiseTextUpdating(args));
+            (int oldStart, int oldEnd) = (_selectionStart, _selectionEnd);
+            var selection = new CoreTextRange(start + selectionStart, start + selectionEnd);
+            _selectionStart = selection.StartCaretPosition;
+            _selectionEnd = selection.EndCaretPosition;
+            bool done = false;
+            Update(() =>
+            {
+                done = _context.UpdateText(new CoreTextTextUpdatingEventArgs(text, new(start, end), selection), isFinal);
+                if (!done && _selectionStart == selection.StartCaretPosition && _selectionEnd == selection.EndCaretPosition)
+                {
+                    (_selectionStart, _selectionEnd) = (oldStart, oldEnd);
+                }
+            });
+            return done;
+        }
+
+        // The keyboard shows text the host did not take: it starts afresh and reads the host's text again.
+        private void Reject()
+        {
+            EndComposition();
+            Changed?.Invoke();
         }
 
         // What the host changes while it handles an event is the keyboard's own edit.
@@ -336,11 +373,9 @@ namespace LeXtudio.UI.Text.Core
             }
         }
 
-        private void RaiseFormat() => _context.RaiseFormatUpdating(new CoreTextFormatUpdatingEventArgs(new CoreTextRange
-        {
-            StartCaretPosition = CompositionStart,
-            EndCaretPosition = CompositionEnd,
-        }));
+        private void RaiseFormat() => _context.RaiseFormatUpdating(new CoreTextFormatUpdatingEventArgs(
+            new CoreTextRange(CompositionStart, CompositionEnd),
+            IsComposing ? CoreTextFormatUpdatingReason.CompositionUnconverted : CoreTextFormatUpdatingReason.None));
 
         private static (int Start, int End) Bounds(Document document, int start, int end)
         {

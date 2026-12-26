@@ -14,6 +14,7 @@ public class TouchKeyboardSessionTests
         public int Start;
         public int End;
         public int Changes;
+        public bool Refuses;
 
         public Editor(string text, int caret, bool showsText = true, bool reportsCaret = true)
         {
@@ -35,6 +36,12 @@ public class TouchKeyboardSessionTests
 
             Context.TextUpdating += (_, e) =>
             {
+                if (Refuses)
+                {
+                    e.Result = CoreTextTextUpdatingResult.Failed;
+                    return;
+                }
+
                 Log.Add($"{e.Range.StartCaretPosition}-{e.Range.EndCaretPosition} '{e.NewText}'");
                 if (reportsCaret)
                 {
@@ -65,7 +72,7 @@ public class TouchKeyboardSessionTests
         public void Move(int caret)
         {
             Start = End = caret;
-            Session.OnSelectionChanged(new CoreTextRange { StartCaretPosition = caret, EndCaretPosition = caret });
+            Session.OnSelectionChanged(new CoreTextRange(caret, caret));
         }
 
         public void Compose(string text) => Session.Compose(text, text.Length, text.Length);
@@ -195,5 +202,26 @@ public class TouchKeyboardSessionTests
         editor.Compose("ni");
         editor.Session.Commit("你");
         Assert.Equal([(1, 3), (1, 1)], ranges);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARefusedUpdateEndsTheCompositionAndTheKeyboardReadsTheTextAgain(bool showsText)
+    {
+        var editor = new Editor("one", 3, showsText);
+        editor.Compose("n");
+        editor.Refuses = true;
+        editor.Compose("ni");
+        Assert.False(editor.Session.IsComposing);
+        Assert.Equal(1, editor.Changes);
+        editor.Session.Commit("x");
+        Assert.Equal(2, editor.Changes);
+        Assert.Equal("onen", editor.Text);
+        Assert.Equal((4, 4), editor.Session.GetSelection());
+        editor.Refuses = false;
+        editor.Session.Commit("x");
+        Assert.Equal("onenx", editor.Text);
+        Assert.Equal(["started", "3-3 'n'", "completed", "4-4 'x'"], editor.Log);
     }
 }

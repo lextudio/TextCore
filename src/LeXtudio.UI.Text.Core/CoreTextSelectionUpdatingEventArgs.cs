@@ -3,7 +3,7 @@ using System;
 namespace LeXtudio.UI.Text.Core
 {
     /// <summary>Event arguments used when updating the current selection.</summary>
-    public class CoreTextSelectionUpdatingEventArgs : EventArgs
+    public sealed class CoreTextSelectionUpdatingEventArgs : EventArgs
     {
         /// <summary>The proposed new start offset for the selection.</summary>
         public int NewStart { get; set; }
@@ -17,20 +17,26 @@ namespace LeXtudio.UI.Text.Core
         /// </summary>
         public CoreTextRange Selection
         {
-            get => new CoreTextRange { StartCaretPosition = NewStart, EndCaretPosition = NewStart + NewLength };
+            get => new CoreTextRange(NewStart, NewStart + NewLength);
             set
             {
-                if (value is null)
-                {
-                    NewStart = 0;
-                    NewLength = 0;
-                }
-                else
-                {
-                    NewStart = value.StartCaretPosition;
-                    NewLength = System.Math.Max(0, value.EndCaretPosition - value.StartCaretPosition);
-                }
+                NewStart = value.StartCaretPosition;
+                NewLength = System.Math.Max(0, value.EndCaretPosition - value.StartCaretPosition);
             }
         }
+
+        /// <summary>
+        /// Set it to <see cref="CoreTextSelectionUpdatingResult.Failed"/> when the selection stays as it was: the input
+        /// method then reads it again.
+        /// </summary>
+        public CoreTextSelectionUpdatingResult Result { get; set; }
+
+        /// <summary>Always <c>false</c>: the selection is the host's to change, now or later.</summary>
+        public bool IsCanceled => false;
+
+        /// <summary>
+        /// Gets a deferral. Nothing waits for it: <see cref="Result"/> counts as it is when the handler returns.
+        /// </summary>
+        public CoreTextDeferral GetDeferral() => new();
     }
 }

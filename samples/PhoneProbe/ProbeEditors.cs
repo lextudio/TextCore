@@ -96,7 +96,7 @@ public sealed class ProbeEditors
         else
         {
             editor.Start = editor.End = Math.Clamp(caret, 0, editor.Text.Length);
-            Context.NotifySelectionChanged(new CoreTextRange { StartCaretPosition = editor.Start, EndCaretPosition = editor.End });
+            Context.NotifySelectionChanged(new CoreTextRange(editor.Start, editor.End));
         }
 
         Log("tap");
@@ -131,9 +131,9 @@ public sealed class ProbeEditors
         editor.Text = editor.Text[..start] + text + editor.Text[end..];
         editor.Start = editor.End = start + text.Length;
         Context.NotifyTextChanged(
-            new CoreTextRange { StartCaretPosition = start, EndCaretPosition = end },
+            new CoreTextRange(start, end),
             text.Length,
-            new CoreTextRange { StartCaretPosition = editor.Start, EndCaretPosition = editor.End });
+            new CoreTextRange(editor.Start, editor.End));
         Log(command);
         return true;
     }

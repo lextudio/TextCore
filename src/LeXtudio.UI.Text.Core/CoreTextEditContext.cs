@@ -17,6 +17,38 @@ namespace LeXtudio.UI.Text.Core
     public sealed partial class CoreTextEditContext : IDisposable
     {
         private IPlatformTextInputAdapter _adapter;
+        private bool _hasFocus;
+        private bool _isReadOnly;
+        private bool _isComposing;
+        private string _composedText = string.Empty;
+        private string _preconversionString = string.Empty;
+        private CoreTextRange _composedRange;
+
+        /// <summary>
+        /// A name for the control, best the one it has in the host's framework. Windows gives it to input processors; the
+        /// ones this package talks to take none.
+        /// </summary>
+        public string Name { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Whether the text cannot be edited. A read-only context has no input method and no on-screen keyboard while it has
+        /// the focus, and gets no <see cref="TextUpdating"/>.
+        /// </summary>
+        public bool IsReadOnly
+        {
+            get => _isReadOnly;
+            set
+            {
+                if (_isReadOnly != value)
+                {
+                    _isReadOnly = value;
+                    if (_hasFocus)
+                    {
+                        ApplyFocus();
+                    }
+                }
+            }
+        }
 
         /// <summary>
         /// Input scope hint for the platform IME. Mirrors WinUI's CoreTextInputScope.
@@ -96,6 +128,9 @@ namespace LeXtudio.UI.Text.Core
 
         /// <summary>Occurs when focus is removed from the text context.</summary>
         public event TypedEventHandler<CoreTextEditContext, object>? FocusRemoved;
+
+        /// <summary>Occurs after <see cref="NotifyFocusLeave"/>, when the input method has let go of the context.</summary>
+        public event TypedEventHandler<CoreTextEditContext, object>? NotifyFocusLeaveCompleted;
 
         /// <summary>Occurs when a platform command is received (e.g. AppKit selectors like "deleteBackward:").</summary>
         public event EventHandler<CoreTextCommandReceivedEventArgs>? CommandReceived;
@@ -187,10 +222,31 @@ namespace LeXtudio.UI.Text.Core
         }
 
         /// <summary>Notify the platform that this context has received keyboard focus.</summary>
-        public void NotifyFocusEnter() => _adapter.NotifyFocusEnter();
+        public void NotifyFocusEnter()
+        {
+            _hasFocus = true;
+            ApplyFocus();
+        }
 
         /// <summary>Notify the platform that this context has lost keyboard focus.</summary>
-        public void NotifyFocusLeave() => _adapter.NotifyFocusLeave();
+        public void NotifyFocusLeave()
+        {
+            _hasFocus = false;
+            _adapter.NotifyFocusLeave();
+            NotifyFocusLeaveCompleted?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void ApplyFocus()
+        {
+            if (_isReadOnly)
+            {
+                _adapter.NotifyFocusLeave();
+            }
+            else
+            {
+                _adapter.NotifyFocusEnter();
+            }
+        }
 
         /// <summary>
         /// Notify the platform adapter that layout bounds or control geometry changed.
@@ -245,25 +301,86 @@ namespace LeXtudio.UI.Text.Core
         // ----- Internal raise helpers (called by adapters) -----
 
         /// <summary>Raise the <see cref="TextRequested"/> event.</summary>
-        public void RaiseTextRequested(CoreTextTextRequestedEventArgs e) => TextRequested?.Invoke(this, e);
+        public void RaiseTextRequested(CoreTextTextRequestedEventArgs e)
+        {
+            TextRequested?.Invoke(this, e);
+            e.Request.Close();
+        }
 
         /// <summary>Raise the <see cref="TextUpdating"/> event.</summary>
-        public void RaiseTextUpdating(CoreTextTextUpdatingEventArgs e) => TextUpdating?.Invoke(this, e);
+        public void RaiseTextUpdating(CoreTextTextUpdatingEventArgs e) => UpdateText(e, isFinal: false);
+
+        /// <summary>Raises <see cref="TextUpdating"/>, and remembers what is composed.</summary>
+        /// <param name="e">The update.</param>
+        /// <param name="isFinal">Whether the text is what the input method made of the composed text.</param>
+        /// <param name="reading">The text before its conversion, when the input method gives it.</param>
+        /// <returns><c>false</c> when the host left its text as it was.</returns>
+        internal bool UpdateText(CoreTextTextUpdatingEventArgs e, bool isFinal, string? reading = null)
+        {
+            if (IsReadOnly)
+            {
+                e.Result = CoreTextTextUpdatingResult.Failed;
+                return false;
+            }
+
+            TextUpdating?.Invoke(this, e);
+            if (e.Result != CoreTextTextUpdatingResult.Succeeded)
+            {
+                return false;
+            }
+
+            if (_isComposing)
+            {
+                _composedRange = new CoreTextRange(e.Range.StartCaretPosition, e.Range.StartCaretPosition + e.NewText.Length);
+                if (isFinal)
+                {
+                    _preconversionString = string.IsNullOrEmpty(reading) ? _composedText : reading;
+                }
+                else if (e.NewText.Length > 0)
+                {
+                    // An input method can empty the composition right before it gives the final text.
+                    _preconversionString = _composedText = e.NewText;
+                }
+            }
+
+            return true;
+        }
 
         /// <summary>Raise the <see cref="SelectionRequested"/> event.</summary>
-        public void RaiseSelectionRequested(CoreTextSelectionRequestedEventArgs e) => SelectionRequested?.Invoke(this, e);
+        public void RaiseSelectionRequested(CoreTextSelectionRequestedEventArgs e)
+        {
+            SelectionRequested?.Invoke(this, e);
+            e.Request.Close();
+        }
 
         /// <summary>Raise the <see cref="SelectionUpdating"/> event.</summary>
         public void RaiseSelectionUpdating(CoreTextSelectionUpdatingEventArgs e) => SelectionUpdating?.Invoke(this, e);
 
         /// <summary>Raise the <see cref="LayoutRequested"/> event.</summary>
-        public void RaiseLayoutRequested(CoreTextLayoutRequestedEventArgs e) => LayoutRequested?.Invoke(this, e);
+        public void RaiseLayoutRequested(CoreTextLayoutRequestedEventArgs e)
+        {
+            LayoutRequested?.Invoke(this, e);
+            e.Request.Close();
+        }
 
         /// <summary>Raise the <see cref="CompositionStarted"/> event.</summary>
-        public void RaiseCompositionStarted() => CompositionStarted?.Invoke(this, new CoreTextCompositionStartedEventArgs());
+        public void RaiseCompositionStarted()
+        {
+            _isComposing = true;
+            _composedText = _preconversionString = string.Empty;
+            _composedRange = default;
+            CompositionStarted?.Invoke(this, new CoreTextCompositionStartedEventArgs());
+        }
 
         /// <summary>Raise the <see cref="CompositionCompleted"/> event.</summary>
-        public void RaiseCompositionCompleted() => CompositionCompleted?.Invoke(this, new CoreTextCompositionCompletedEventArgs());
+        public void RaiseCompositionCompleted()
+        {
+            bool leftText = _isComposing && _composedRange.EndCaretPosition > _composedRange.StartCaretPosition;
+            _isComposing = false;
+            CompositionCompleted?.Invoke(this, leftText
+                ? new CoreTextCompositionCompletedEventArgs([new CoreTextCompositionSegment(_composedRange, _preconversionString)])
+                : new CoreTextCompositionCompletedEventArgs());
+        }
 
         /// <summary>Raise the <see cref="FormatUpdating"/> event.</summary>
         public void RaiseFormatUpdating(CoreTextFormatUpdatingEventArgs e) => FormatUpdating?.Invoke(this, e);

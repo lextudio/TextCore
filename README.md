@@ -70,6 +70,15 @@ Lifecycle methods:
 - `void NotifyFocusEnter()` / `void NotifyFocusLeave()`.
 - `void Dispose()`.
 
+- `bool IsReadOnly` — a read-only context has no input method and gets no `TextUpdating`.
+
+A host that cannot apply an update leaves its text alone and sets `e.Result = CoreTextTextUpdatingResult.Failed`. The input
+method then goes on from the text as it is.
+
+The names and shapes are those of `Windows.UI.Text.Core`; `AttachTo…`, `NotifyCaretRectChanged`, `EndComposition`,
+`CommandReceived` and the properties for on-screen keyboards are this package's own. One difference in behavior: nothing waits
+for a deferral, so answer before the handler returns.
+
 ### Minimal usage example
 
 ```csharp

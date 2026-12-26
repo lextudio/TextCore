@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file. This project fo
 
 ## [Unreleased]
 
+### 2.0: the shape of `Windows.UI.Text.Core`
+
+The public types now follow Microsoft's in all but seven members (`api-compat/check.sh`: 95.9 %, before 24.1 %). Programs
+compiled against 1.x must be compiled again.
+
+- Breaking: `CoreTextRange` and `CoreTextRect` are structs, so a range on a property is set as a whole:
+  `e.Request.Range = new(start, end)`. The numbers of `CoreTextInputScope` are those of Windows. The event arguments and
+  requests are sealed.
+- `CoreTextInputScope` has all values of Windows. Android, iOS and Wayland choose the keyboard by them; new are plain digits,
+  PINs, private text and search. On Wayland, `Number` now asks for numbers instead of digits only.
+- `Result` on `TextUpdating` and `SelectionUpdating`: a host that refuses an update sets `Failed`, and the input method goes
+  on from the text as it is.
+- `IsReadOnly`: no input method, no on-screen keyboard and no `TextUpdating` for a read-only context.
+- `CompositionCompleted` tells what the composition left and what was typed for it (`CompositionSegments`).
+- `LayoutBoundsVisualPixels`: a host can answer `LayoutRequested` relative to its window.
+- New as well: `Name`, `NotifyFocusLeaveCompleted`, `Reason` and `Result` on `FormatUpdating`, `IsCanceled`, `GetDeferral`,
+  `CoreTextServicesConstants.HiddenCharacter`.
+- Input methods want their answer at once, so nothing waits for a deferral: a request with an open one goes on without the
+  answer, and its `IsCanceled` is true.
+- Not there: the input language, and the colors and the kind of underline of `FormatUpdating`.
+
+### Earlier
+
 - Added Android and iOS support through `CoreTextEditContext.AttachToView`, with composition, correction of words, passwords
   and the kinds of keyboard. New for it: `IsTextPredictionEnabled`, `AcceptsReturn`, `InputPaneDisplayPolicy`,
   `FormatUpdating`, `NotifyTextChanged` and `CoreTextInputScope.Password`. The package now has `net10.0-android` and

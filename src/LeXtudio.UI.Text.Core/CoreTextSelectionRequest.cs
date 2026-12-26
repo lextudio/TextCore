@@ -1,8 +1,10 @@
 namespace LeXtudio.UI.Text.Core
 {
     /// <summary>Represents a selection request or response (start and length in document coordinates).</summary>
-    public class CoreTextSelectionRequest
+    public sealed class CoreTextSelectionRequest
     {
+        private readonly CoreTextDeferrals _deferrals = new();
+
         /// <summary>The zero-based start offset of the selection.</summary>
         public int Start { get; set; }
 
@@ -29,20 +31,20 @@ namespace LeXtudio.UI.Text.Core
         /// </summary>
         public CoreTextRange Selection
         {
-            get => new CoreTextRange { StartCaretPosition = Start, EndCaretPosition = Start + Length };
+            get => new CoreTextRange(Start, Start + Length);
             set
             {
-                if (value is null)
-                {
-                    Start = 0;
-                    Length = 0;
-                }
-                else
-                {
-                    Start = value.StartCaretPosition;
-                    Length = System.Math.Max(0, value.EndCaretPosition - value.StartCaretPosition);
-                }
+                Start = value.StartCaretPosition;
+                Length = System.Math.Max(0, value.EndCaretPosition - value.StartCaretPosition);
             }
         }
+
+        /// <summary>Whether the input method went on without the answer; see <see cref="CoreTextDeferral"/>.</summary>
+        public bool IsCanceled => _deferrals.IsCanceled;
+
+        /// <summary>Gets a deferral, to be completed before the handler returns; see <see cref="CoreTextDeferral"/>.</summary>
+        public CoreTextDeferral GetDeferral() => _deferrals.Take();
+
+        internal void Close() => _deferrals.Close();
     }
 }

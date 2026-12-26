@@ -144,15 +144,8 @@ namespace LeXtudio.UI.Text.Core
         /// </summary>
         public void NotifySelectionChanged(CoreTextRange range)
         {
-            if (range is null)
-            {
-                _selectionStart = 0;
-                _selectionEnd = 0;
-                return;
-            }
-
-            _selectionStart = Math.Min(range.StartCaretPosition, range.EndCaretPosition);
-            _selectionEnd = Math.Max(range.StartCaretPosition, range.EndCaretPosition);
+            _selectionStart = range.Low;
+            _selectionEnd = range.High;
         }
 
         /// <inheritdoc />
@@ -339,15 +332,13 @@ namespace LeXtudio.UI.Text.Core
                         rangeEnd = _selectionEnd;
                     }
 
-                    var args = new CoreTextTextUpdatingEventArgs(text);
-                    args.Range.StartCaretPosition = rangeStart;
-                    args.Range.EndCaretPosition = rangeEnd;
-                    args.NewSelection.StartCaretPosition = rangeStart + text.Length;
-                    args.NewSelection.EndCaretPosition = rangeStart + text.Length;
-                    _context?.RaiseTextUpdating(args);
+                    int caret = rangeStart + text.Length;
+                    var args = new CoreTextTextUpdatingEventArgs(text, new(rangeStart, rangeEnd), new(caret, caret));
+                    if (_context?.UpdateText(args, isFinal: true) != false)
+                    {
+                        _selectionStart = _selectionEnd = caret;
+                    }
 
-                    _selectionStart = args.NewSelection.StartCaretPosition;
-                    _selectionEnd = args.NewSelection.EndCaretPosition;
                     _isComposing = false;
                     _compositionAwaitingCommit = false;
                     _compositionLength = 0;
@@ -401,15 +392,20 @@ namespace LeXtudio.UI.Text.Core
                     _context?.RaiseCompositionStarted();
                 }
 
-                var args = new CoreTextTextUpdatingEventArgs(text);
-                args.Range.StartCaretPosition = _compositionStart;
-                args.Range.EndCaretPosition = _compositionStart + _compositionLength;
-                args.NewSelection.StartCaretPosition = _compositionStart + text.Length;
-                args.NewSelection.EndCaretPosition = _compositionStart + text.Length;
+                (int oldStart, int oldEnd, int oldLength) = (_selectionStart, _selectionEnd, _compositionLength);
+                int caret = _compositionStart + text.Length;
+                var args = new CoreTextTextUpdatingEventArgs(
+                    text, new(_compositionStart, _compositionStart + _compositionLength), new(caret, caret));
                 _compositionLength = text.Length;
-                _selectionStart = args.NewSelection.StartCaretPosition;
-                _selectionEnd = args.NewSelection.EndCaretPosition;
-                _context?.RaiseTextUpdating(args);
+                _selectionStart = _selectionEnd = caret;
+                if (_context?.UpdateText(args, isFinal: false) == false)
+                {
+                    _compositionLength = oldLength;
+                    if (_selectionStart == caret && _selectionEnd == caret)
+                    {
+                        (_selectionStart, _selectionEnd) = (oldStart, oldEnd);
+                    }
+                }
             }
             catch (Exception ex)
             {

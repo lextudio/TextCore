@@ -41,7 +41,7 @@ namespace LeXtudio.UI.Text.Core
         private static nint s_inputInterface;
 
         private readonly object _gate = new();
-        private CoreTextEditContext? _context;
+        internal CoreTextEditContext? _context;
         private SynchronizationContext? _sync;
         private GCHandle _self;
         private nint _display;
@@ -171,14 +171,8 @@ namespace LeXtudio.UI.Text.Core
         {
             lock (_gate)
             {
-                if (range is null)
-                {
-                    _selectionStart = _selectionEnd = 0;
-                    return;
-                }
-
-                _selectionStart = Math.Min(range.StartCaretPosition, range.EndCaretPosition);
-                _selectionEnd = Math.Max(range.StartCaretPosition, range.EndCaretPosition);
+                _selectionStart = range.Low;
+                _selectionEnd = range.High;
             }
         }
 
@@ -270,13 +264,17 @@ namespace LeXtudio.UI.Text.Core
             wl_display_flush(_display);
         }
 
-        internal static (uint Hint, uint Purpose) GetContentType(CoreTextInputScope scope) => scope switch
+        internal static (uint Hint, uint Purpose) GetContentType(CoreTextInputScope scope) => scope.GetKeyboard() switch
         {
-            // No hints; purpose values from the protocol.
-            CoreTextInputScope.Number => (0, 2),
-            CoreTextInputScope.TelephoneNumber => (0, 4),
-            CoreTextInputScope.EmailAddress => (0, 6),
-            CoreTextInputScope.Url => (0, 5),
+            // From the protocol: the hints hidden_text (0x40) and sensitive_data (0x80), and the purposes.
+            KeyboardKind.Digits => (0, 2),
+            KeyboardKind.Number => (0, 3),
+            KeyboardKind.Phone => (0, 4),
+            KeyboardKind.Url => (0, 5),
+            KeyboardKind.Email => (0, 6),
+            KeyboardKind.Password => (0xC0, 8),
+            KeyboardKind.PinDigits => (0xC0, 9),
+            KeyboardKind.Private => (0x80, 0),
             _ => (0, 0),
         };
 
@@ -404,13 +402,13 @@ namespace LeXtudio.UI.Text.Core
 
             if (!string.IsNullOrEmpty(commit))
             {
-                Update(context, commit);
+                Update(context, commit, isFinal: true);
                 EndComposition(context);
             }
             else if (preedit.Length == 0 && _isComposing)
             {
                 // The input method dropped what it was composing.
-                Update(context, string.Empty);
+                Update(context, string.Empty, isFinal: false);
                 EndComposition(context);
             }
 
@@ -424,11 +422,11 @@ namespace LeXtudio.UI.Text.Core
                     context.RaiseCompositionStarted();
                 }
 
-                Update(context, preedit);
+                Update(context, preedit, isFinal: false);
             }
         }
 
-        private void Update(CoreTextEditContext context, string text)
+        private void Update(CoreTextEditContext context, string text, bool isFinal)
         {
             int start;
             int end;
@@ -443,16 +441,15 @@ namespace LeXtudio.UI.Text.Core
                 end = _selectionEnd;
             }
 
-            var args = new CoreTextTextUpdatingEventArgs(text);
-            args.Range.StartCaretPosition = start;
-            args.Range.EndCaretPosition = end;
-            args.NewSelection.StartCaretPosition = start + text.Length;
-            args.NewSelection.EndCaretPosition = start + text.Length;
-            context.RaiseTextUpdating(args);
+            int caret = start + text.Length;
+            if (!context.UpdateText(new CoreTextTextUpdatingEventArgs(text, new(start, end), new(caret, caret)), isFinal))
+            {
+                return;
+            }
 
             _compositionStart = start;
             _compositionLength = text.Length;
-            _selectionStart = _selectionEnd = start + text.Length;
+            _selectionStart = _selectionEnd = caret;
         }
 
         private void EndComposition(CoreTextEditContext context)
