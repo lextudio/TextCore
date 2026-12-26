@@ -37,7 +37,7 @@ git submodule update --init --recursive
   platform code, so `dotnet run --project tests/LeXtudio.UI.Text.Core.Tests` tests it anywhere.
 
 The phone assemblies need the `android` and `ios` workloads; Linux builds without the iOS one. Without the workloads, build
-with `-p:TextCoreDesktopOnly=true`. A release is packed on macOS, because the package contains all three assemblies.
+with `-p:TextCoreDesktopOnly=true`. A release is packed on Windows, because the package contains all three assemblies.
 
 Diagnostics: set `TEXTCORE_DEBUG_IME=1` (or call `ImeLogging.Enable()`) to log to `textcore_ime.log` in the
 temporary directory.

@@ -38,7 +38,7 @@ jobs:
 
       - name: Push
         run: >
-          dotnet nuget push "artifacts/*.nupkg"
+          dotnet nuget push "artifacts\*.nupkg"
           --source https://nuget.pkg.github.com/lextudio/index.json
           --api-key "${{ secrets.GITHUB_TOKEN }}"
           --skip-duplicate
