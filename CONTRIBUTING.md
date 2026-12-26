@@ -42,6 +42,19 @@ with `-p:TextCoreDesktopOnly=true`. A release is packed on macOS, because the pa
 Diagnostics: set `TEXTCORE_DEBUG_IME=1` (or call `ImeLogging.Enable()`) to log to `textcore_ime.log` in the
 temporary directory.
 
+## Staying close to Microsoft's API
+
+The `CoreText*` types follow `Windows.UI.Text.Core` of the Windows SDK. `api-compat/check.sh` measures how closely: it
+compares the public API with Microsoft's, member by member, writes the differences to `artifacts/api-compat/textcore-gap.md`
+and fails when the score is lower than `api-compat/floor.txt`. It reads declarations only and says nothing about behaviour.
+
+- Run it after a change to a public type. When the score rises, raise the floor to it.
+- It needs the maintainers' `vseditor-apigap` tool (its folder is the script's argument) and the package
+  `Microsoft.Windows.SDK.NET.Ref` in the version `api-compat/gap.json` names, in the NuGet cache. So it is a check to run
+  by hand, not one of the workflow.
+- `gap.json` also says which types stand in for Windows types outside that namespace, such as `CoreTextRect` for
+  `Windows.Foundation.Rect`.
+
 ## Reporting issues and contributions
 
 - Open issues and PRs against https://github.com/lextudio/TextCore.Uno.

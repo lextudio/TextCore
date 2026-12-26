@@ -1,0 +1,24 @@
+{
+  "name": "textcore",
+  "packageRoot": "~/.nuget/packages",
+  "contract": [
+    {
+      "package": "Microsoft.Windows.SDK.NET.Ref",
+      "version": "10.0.26100.87",
+      "tfm": "net9.0",
+      "assembly": "Microsoft.Windows.SDK.NET",
+      "namespaces": [ "Windows.UI.Text.Core" ],
+      "winRTProjection": true
+    }
+  ],
+  "candidate": {
+    "directory": "../src/LeXtudio.UI.Text.Core/bin/Release/net10.0",
+    "assemblyNames": { "LeXtudio.UI.Text.Core": "Microsoft.Windows.SDK.NET" },
+    "typeNames": {
+      "LeXtudio.UI.Text.Core": "Windows.UI.Text.Core",
+      "LeXtudio.UI.Text.Core.CoreTextDeferral": "Windows.Foundation.Deferral",
+      "LeXtudio.UI.Text.Core.CoreTextRect": "Windows.Foundation.Rect",
+      "LeXtudio.UI.Text.Core.TypedEventHandler": "Windows.Foundation.TypedEventHandler"
+    }
+  }
+}
